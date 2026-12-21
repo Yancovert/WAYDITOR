@@ -32,4 +32,8 @@ docker run -d -p 7860:7860 -e WAYDITOR_TOKEN="pick-a-long-secret" -v wayditor-da
 Then open `WAYDITOR` -> click **Offline / Sync** in the dashboard header -> enter your server URL + token -> **Test** -> **Save**. Only scripts marked **Synced** touch the server; **Personal (Local only)** scripts stay strictly on-device.
 
 ## Release Packs
-Run `bash scripts/pack-release.sh` to build `releases/wayditor-client-linux-x86_64-v<version>.tar.gz`, `releases/wayditor-server-v<version>.tar.gz`, and `releases/SHA256SUMS.txt`.
+GitHub Releases on `v*` tags ship the Linux client tarball, self-hosted server tarball, debug-signed Android `arm64` APK (sideloadable directly), and `SHA256SUMS.txt`.
+
+Locally:
+- Linux + server: `bash scripts/pack-release.sh`
+- Android APK (requires Android SDK, NDK, Java 17, and `aarch64-linux-android` Rust target): `npx tauri android init --ci && npx tauri android build --ci --debug --apk --target aarch64`

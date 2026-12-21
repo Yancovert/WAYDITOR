@@ -24,22 +24,24 @@ jobs:
       - run: npm test
       - run: npm run build
       - name: Notify Discord on failure
-        if: failure() && env.DISCORD_WEBHOOK != ''
+        if: failure()
         env:
           DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
-        run: node scripts/notify.mjs "WAYDITOR CI failed" fail "Branch: ${{ github.ref_name }} | Commit: ${{ github.sha }}"
+        run: |
+          node scripts/notify.mjs "WAYDITOR CI failed" fail "Branch: ${{ github.ref_name }} | Commit: ${{ github.sha }}"
       - name: Notify Discord on pass
-        if: success() && github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/') && env.DISCORD_WEBHOOK != ''
+        if: success() && github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/')
         env:
           DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
-        run: node scripts/notify.mjs "WAYDITOR checks passed" ok "typecheck, tests, build, server check green | ${{ github.ref_name }} (${{ github.sha }})"
+        run: |
+          node scripts/notify.mjs "WAYDITOR checks passed" ok "typecheck, tests, build, server check green | ${{ github.ref_name }} (${{ github.sha }})"
 
-  release:
+  release-linux:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: verify
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
     steps:
       - uses: actions/checkout@v4
       - name: Install Tauri Linux deps
@@ -54,15 +56,110 @@ jobs:
       - run: npm ci
       - run: npx tauri build --no-bundle
       - run: bash scripts/pack-release.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-and-server
+          path: releases/*.tar.gz
+          if-no-files-found: error
+
+  release-android:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: verify
+    runs-on: ubuntu-latest
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+      - name: Install Android SDK and NDK
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager --install "platform-tools" "platforms;android-35" "platforms;android-36" "build-tools;35.0.0" "ndk;27.2.12479018"
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          echo "NDK_HOME=$SDK_ROOT/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$SDK_ROOT/ndk/27.2.12479018" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - run: npm ci
+      - name: Init Tauri Android project
+        run: |
+          npx tauri android init --ci --skip-targets-install
+          MANIFEST="src-tauri/gen/android/app/src/main/AndroidManifest.xml"
+          test -f "$MANIFEST"
+          if ! grep -q "android.permission.INTERNET" "$MANIFEST"; then
+            sed -i 's|<application|<uses-permission android:name="android.permission.INTERNET" />\n    <application|' "$MANIFEST"
+          fi
+      - name: Build Android APK
+        run: |
+          # debug-signed so the apk sideloads cleanly until a release keystore is configured
+          npx tauri android build --ci --debug --apk --target aarch64
+          APK_DIR="src-tauri/gen/android/app/build/outputs/apk"
+          APK="$(find "$APK_DIR" -type f -name "*.apk" ! -name "*unaligned*" | head -n 1)"
+          if [ -z "$APK" ] || [ ! -f "$APK" ]; then
+            echo "no apk found under $APK_DIR" >&2
+            find "$APK_DIR" -maxdepth 4 -ls 2>/dev/null || true
+            exit 1
+          fi
+          mkdir -p dist-android
+          cp "$APK" "dist-android/wayditor-android-arm64-debug-${{ github.ref_name }}.apk"
+          ls -lh dist-android/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: dist-android/*.apk
+          if-no-files-found: error
+
+  publish-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [release-linux, release-android]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/download-artifact@v4
+        with:
+          path: releases
+          merge-multiple: true
+      - name: Generate checksums
+        run: |
+          cd releases
+          sha256sum *.tar.gz *.apk > SHA256SUMS.txt
+          ls -lh
+          cat SHA256SUMS.txt
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: |
-            releases/wayditor-client-linux-x86_64-*.tar.gz
-            releases/wayditor-server-*.tar.gz
-            releases/SHA256SUMS.txt
+          files: releases/*
       - name: Notify Discord release
-        if: env.DISCORD_WEBHOOK != ''
         env:
           DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
-        run: node scripts/notify.mjs "WAYDITOR release ${{ github.ref_name }}" ok "Client + server tarballs published on GitHub Releases."
+        run: |
+          node scripts/notify.mjs "WAYDITOR release ${{ github.ref_name }}" ok "Linux client, Android arm64 APK (debug-signed), and server tarball published on GitHub Releases."
+
+  notify-release-fail:
+    if: failure() && startsWith(github.ref, 'refs/tags/v')
+    needs: [release-linux, release-android, publish-release]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Notify Discord on release failure
+        env:
+          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+        run: |
+          node scripts/notify.mjs "WAYDITOR release failed" fail "Tag: ${{ github.ref_name }} | Commit: ${{ github.sha }}"
