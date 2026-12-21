@@ -36,6 +36,7 @@ import {
 import { parseFdx } from "@/editor/format/fdx";
 import { parseFountain } from "@/editor/format/fountain";
 import { SyncModal } from "@/components/SyncModal";
+import { BuildFooter } from "@/components/BuildFooter";
 import { loadSyncConfig, type SyncConfig } from "@/lib/sync";
 import { Dialog, useConfirm } from "@/components/Dialog";
 import { useMenuKeyboard } from "@/hooks/useMenuKeyboard";
@@ -2008,6 +2009,7 @@ export function ScriptDashboard() {
                 </form>
             </Dialog>
             {/* Invite Registered User Modal */}
+            <BuildFooter syncLabel={syncConfig.enabled && syncConfig.url ? syncConfig.url : "Local storage"} />
             <SyncModal
                 open={isSyncOpen}
                 onClose={() => setIsSyncOpen(false)}
