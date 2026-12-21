@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="0.1.0"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+VERSION="$(node -p "require('$ROOT/package.json').version")"
 OUT="$ROOT/releases"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
