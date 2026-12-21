@@ -27,19 +27,19 @@ export function TitlePage({ data, onChange, isContinuous, theme = "dark", readOn
             aria-label="Title page"
             className={`screenplay-title-page select-text flex flex-col justify-between w-full ${
                 isLight ? "text-neutral-900" : "text-[#e2e8f0]"
-            } ${isContinuous ? "max-w-[720px] mx-auto py-12 min-h-[500px]" : "h-full min-h-[9in]"}`}
+            } ${isContinuous ? "max-w-[720px] mx-auto py-6 sm:py-12 min-h-[260px] sm:min-h-[500px]" : "h-full min-h-[9in]"}`}
             style={{ fontFamily: "var(--courier-font)" }}
         >
-            <div className={isContinuous ? "h-8" : "h-20"} />
+            <div className={isContinuous ? "h-4 sm:h-8" : "h-20"} />
 
-            <div className="text-center space-y-4 my-auto">
+            <div className="text-center space-y-3 sm:space-y-4 my-auto">
                 <input
                     type="text"
                     value={data.title}
                     readOnly={readOnly}
                     onChange={(e) => !readOnly && onChange({ title: e.target.value.toUpperCase() })}
                     aria-label="Title page: Title"
-                    className={`w-full bg-transparent text-center font-bold text-2xl tracking-widest uppercase focus:outline-none focus-visible:outline-solid focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#4c8aec] rounded-sm border-none py-1 ${
+                    className={`w-full bg-transparent text-center font-bold text-xl sm:text-2xl tracking-widest uppercase focus:outline-none focus-visible:outline-solid focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#4c8aec] rounded-sm border-none py-1 ${
                         isLight ? "text-neutral-900" : "text-[#e2e8f0]"
                     } ${readOnly ? "cursor-default" : ""}`}
                     style={{ fontFamily: "var(--courier-font)" }}
@@ -87,7 +87,7 @@ export function TitlePage({ data, onChange, isContinuous, theme = "dark", readOn
             </div>
 
             <div
-                className={`flex items-end justify-between pt-16 text-[11px] leading-relaxed ${
+                className={`flex items-end justify-between ${isContinuous ? "pt-6 sm:pt-16" : "pt-16"} text-[11px] leading-relaxed ${
                     isLight ? "text-neutral-600" : "text-zinc-400"
                 }`}
             >

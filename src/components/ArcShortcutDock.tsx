@@ -89,7 +89,7 @@ export function ArcShortcutDock({
     };
 
     return (
-        <div className="no-print absolute bottom-6 inset-x-0 flex justify-center pointer-events-none z-40 select-none">
+        <div className="no-print hidden md:flex absolute bottom-6 inset-x-0 justify-center pointer-events-none z-40 select-none">
             <div className="relative pointer-events-auto">
                 {/* Arc Studio Screenplay Element Menu (Exact replica) */}
                 <ArcElementMenu

@@ -109,7 +109,11 @@ function ScreenplayEditorContent() {
     const [isFocusMode, setIsFocusMode] = useState(false);
     const [isNavOpen, setIsNavOpen] = useState(true);
     useEffect(() => {
-        if (window.matchMedia("(max-width: 767px)").matches) setIsNavOpen(false);
+        if (window.matchMedia("(max-width: 767px)").matches) {
+            setIsNavOpen(false);
+            // phones read cleanly in continuous reflow view; users can still toggle page view from the toolbar
+            setIsPageView(false);
+        }
     }, []);
     const [isStashOpen, setIsStashOpen] = useState(false);
     const [isHistoryOpen, setIsHistoryOpen] = useState(false);
@@ -1803,6 +1807,8 @@ function ScreenplayEditorContent() {
                 isHistoryOpen={isHistoryOpen}
                 setIsHistoryOpen={setIsHistoryOpen}
                 isReadOnly={isReadOnly}
+                isPageView={isPageView}
+                onTogglePageView={() => setIsPageView((v) => !v)}
                 pageTheme={pageTheme}
                 onTogglePageTheme={handleTogglePageTheme}
                 prefs={prefs}
@@ -1881,7 +1887,7 @@ function ScreenplayEditorContent() {
                                 className="flex-1 overflow-y-auto relative"
                             >
                                 {isPageView ? (
-                                    <div className="flex flex-col items-center min-w-fit pt-8 pb-[65vh] px-4 space-y-8 select-text">
+                                    <div className="flex flex-col items-center min-w-0 w-full md:min-w-fit pt-6 md:pt-8 pb-[65vh] px-3 md:px-4 space-y-6 md:space-y-8 select-text">
                                         <div className={`screenplay-page-sheet ${pageTheme === "light" ? "screenplay-page-light" : ""}`}>
                                             <TitlePage
                                                 data={titlePageData}
@@ -2150,7 +2156,7 @@ function ScreenplayEditorContent() {
 
                             {isPageView ? (
                                 <div
-                                    className={`screenplay-zoom-wrap flex flex-col items-center min-w-fit pt-8 pb-[65vh] px-4 space-y-8 select-text ${
+                                    className={`screenplay-zoom-wrap flex flex-col items-center min-w-0 w-full md:min-w-fit pt-6 md:pt-8 pb-[65vh] px-3 md:px-4 space-y-6 md:space-y-8 select-text ${
                                         prefs.paperSize === "a4" ? "paper-a4" : ""
                                     }`}
                                     style={
@@ -2462,7 +2468,7 @@ function ScreenplayEditorContent() {
 
                 {/* Bottom-Right Status Capsule */}
                 {!isFocusMode && layoutMode !== "beatboard" && layoutMode !== "outline" && (
-                    <div className="no-print fixed bottom-14 md:bottom-6 right-4 md:right-6 mb-[env(safe-area-inset-bottom)] z-30 flex items-center gap-2 px-2.5 md:px-3 py-1 md:py-1.5 bg-[#16171a]/95 hover:bg-[#212326] border border-[#33353a] rounded-full text-[11px] md:text-xs font-mono text-zinc-400 shadow-xl backdrop-blur-md select-none transition-colors">
+                    <div className="no-print fixed bottom-[calc(3.6rem+env(safe-area-inset-bottom))] md:bottom-6 right-3 md:right-6 z-30 flex items-center gap-2 px-2.5 md:px-3 py-1 md:py-1.5 bg-[#16171a]/95 hover:bg-[#212326] border border-[#33353a] rounded-full text-[11px] md:text-xs font-mono text-zinc-400 shadow-xl backdrop-blur-md select-none transition-colors">
                         <span className="hidden sm:inline">{wordCount} words</span>
                         <span className="hidden sm:inline text-zinc-400">|</span>
                         <span className="text-zinc-200 font-semibold">

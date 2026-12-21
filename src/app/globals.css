@@ -239,8 +239,8 @@
 @media (max-width: 820px) and (pointer: coarse) {
     .screenplay-page-sheet,
     .screenplay-page-mode {
-        /* scale 210mm (~794px) to fit viewport width with gentle padding */
-        zoom: calc((100vw - 16px) / 820);
+        /* scale us letter / a4 width to fit phone viewport cleanly with balanced margins */
+        zoom: calc((100vw - 24px) / 816);
     }
 }
 
@@ -255,7 +255,7 @@
 /* continuous view reflows on narrow or zoomed viewports: smaller gutters and proportional element indents */
 @media (max-width: 640px) {
     .screenplay-continuous-mode {
-        padding: 2rem 1rem 60vh 2.75rem;
+        padding: 1.5rem 1.25rem 50vh 2rem;
     }
 
     .screenplay-continuous-mode .screenplay-element.character {
@@ -275,7 +275,7 @@
     }
 
     .screenplay-continuous-mode .screenplay-element.scene-heading::before {
-        left: -2.25rem;
+        left: -1.4rem;
     }
 }
 

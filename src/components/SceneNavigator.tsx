@@ -70,7 +70,7 @@ export function SceneNavigator({
                 onClick={() => setIsOpen(true)}
                 aria-label="Open scenes outline"
                 aria-expanded={false}
-                className="no-print absolute left-3 top-12 z-20 p-2 bg-[#16171a] hover:bg-[#212326] border border-[#33353a] rounded text-zinc-300 hover:text-white transition-colors shadow-md"
+                className="no-print hidden md:flex absolute left-3 top-12 z-20 p-2 bg-[#16171a] hover:bg-[#212326] border border-[#33353a] rounded text-zinc-300 hover:text-white transition-colors shadow-md"
                 title="Open Scenes Outline"
             >
                 <ChevronRight className="w-4 h-4" aria-hidden="true" />
