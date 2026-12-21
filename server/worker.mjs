@@ -1,19 +1,73 @@
-const CORS_HEADERS = {
-    "Access-Control-Allow-Origin": "*",
-    "Access-Control-Allow-Headers": "Content-Type, Authorization",
-    "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS"
-};
+import { createServerHandler, HttpError } from "./shared.mjs";
 
-const MAX_BODY_BYTES = 16 * 1024 * 1024;
+let schemaInitPromise = null;
 
-function json(status, data) {
-    return new Response(JSON.stringify(data), {
-        status,
-        headers: {
-            "Content-Type": "application/json",
-            ...CORS_HEADERS
-        }
+async function ensureSchema(d1) {
+    if (schemaInitPromise) return schemaInitPromise;
+    schemaInitPromise = (async () => {
+        await d1.batch([
+            d1.prepare(`CREATE TABLE IF NOT EXISTS users (
+                id TEXT PRIMARY KEY,
+                username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                display_name TEXT NOT NULL DEFAULT '',
+                role TEXT NOT NULL DEFAULT 'user',
+                password_hash TEXT NOT NULL,
+                password_salt TEXT NOT NULL,
+                disabled INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )`),
+            d1.prepare(`CREATE TABLE IF NOT EXISTS sessions (
+                id TEXT PRIMARY KEY,
+                token_hash TEXT NOT NULL UNIQUE,
+                user_id TEXT NOT NULL,
+                label TEXT NOT NULL DEFAULT 'Client',
+                expires_at TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )`),
+            d1.prepare(`CREATE TABLE IF NOT EXISTS shelves (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )`),
+            d1.prepare(`CREATE TABLE IF NOT EXISTS scripts (
+                id TEXT PRIMARY KEY,
+                owner_id TEXT NOT NULL,
+                owner_json TEXT NOT NULL,
+                title TEXT NOT NULL,
+                content_json TEXT NOT NULL,
+                title_page_json TEXT,
+                beat_board_json TEXT,
+                shelf_id TEXT,
+                category TEXT,
+                scope TEXT NOT NULL DEFAULT 'server',
+                word_count INTEGER NOT NULL DEFAULT 0,
+                scene_count INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )`),
+            d1.prepare(`CREATE TABLE IF NOT EXISTS versions (
+                id TEXT PRIMARY KEY,
+                screenplay_id TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                user_json TEXT NOT NULL,
+                name TEXT NOT NULL,
+                content_json TEXT NOT NULL,
+                word_count INTEGER NOT NULL DEFAULT 0,
+                scene_count INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            )`),
+            d1.prepare("CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id)"),
+            d1.prepare("CREATE INDEX IF NOT EXISTS idx_scripts_owner ON scripts(owner_id)"),
+            d1.prepare("CREATE INDEX IF NOT EXISTS idx_shelves_user ON shelves(user_id)"),
+            d1.prepare("CREATE INDEX IF NOT EXISTS idx_versions_script ON versions(screenplay_id, created_at DESC)")
+        ]);
+    })().catch((err) => {
+        schemaInitPromise = null;
+        throw err;
     });
+    return schemaInitPromise;
 }
 
 function parseJsonOr(raw, fallback) {
@@ -25,58 +79,32 @@ function parseJsonOr(raw, fallback) {
     }
 }
 
-async function readJson(request) {
-    const lenHeader = request.headers.get("content-length");
-    if (lenHeader && Number(lenHeader) > MAX_BODY_BYTES) {
-        throw new Error("payload too large");
-    }
-    const buf = await request.arrayBuffer();
-    if (buf.byteLength > MAX_BODY_BYTES) {
-        throw new Error("payload too large");
-    }
-    if (buf.byteLength === 0) return {};
-    try {
-        return JSON.parse(new TextDecoder().decode(buf));
-    } catch {
-        throw new Error("invalid json");
-    }
-}
-
-async function safeEqual(a, b) {
-    const enc = new TextEncoder();
-    const [ha, hb] = await Promise.all([
-        crypto.subtle.digest("SHA-256", enc.encode(a)),
-        crypto.subtle.digest("SHA-256", enc.encode(b))
-    ]);
-    const va = new Uint8Array(ha);
-    const vb = new Uint8Array(hb);
-    let diff = 0;
-    for (let i = 0; i < va.length; i++) diff |= va[i] ^ vb[i];
-    return diff === 0;
-}
-
-async function isAuthed(request, env) {
-    const expected = String(env.WAYDITOR_TOKEN || "").trim();
-    // fail closed on hosted worker if secret is missing
-    if (!expected) return false;
-    const header = request.headers.get("authorization") || "";
-    const match = header.match(/^Bearer\s+(.+)$/i);
-    if (!match) return false;
-    return safeEqual(match[1].trim(), expected);
+function rowToUser(r) {
+    if (!r) return null;
+    return {
+        id: r.id,
+        username: r.username,
+        displayName: r.display_name || r.username,
+        role: r.role === "admin" ? "admin" : "user",
+        passwordHash: r.password_hash,
+        passwordSalt: r.password_salt,
+        disabled: Boolean(r.disabled),
+        createdAt: r.created_at,
+        updatedAt: r.updated_at
+    };
 }
 
 function rowToSummary(r) {
     return {
         id: r.id,
         ownerId: r.owner_id,
-        owner: parseJsonOr(r.owner_json, { id: "sync-user", username: "Writer", avatarUrl: null }),
+        owner: parseJsonOr(r.owner_json, { id: r.owner_id, username: "Writer", avatarUrl: null }),
         title: r.title,
         shelfId: r.shelf_id ?? null,
         category: r.category ?? null,
-        scope: "studio",
+        scope: "server",
         wordCount: r.word_count || 0,
         sceneCount: r.scene_count || 0,
-        userRole: "owner",
         createdAt: r.created_at,
         updatedAt: r.updated_at
     };
@@ -87,8 +115,7 @@ function rowToScript(r) {
         ...rowToSummary(r),
         content: parseJsonOr(r.content_json, { type: "doc", content: [{ type: "sceneHeading", content: [] }] }),
         titlePage: parseJsonOr(r.title_page_json, null),
-        beatBoard: parseJsonOr(r.beat_board_json, null),
-        collaborators: []
+        beatBoard: parseJsonOr(r.beat_board_json, null)
     };
 }
 
@@ -97,7 +124,7 @@ function rowToVersion(r) {
         id: r.id,
         screenplayId: r.screenplay_id,
         userId: r.user_id,
-        user: parseJsonOr(r.user_json, { id: "sync-user", username: "Writer", avatarUrl: null }),
+        user: parseJsonOr(r.user_json, { id: r.user_id, username: "Writer", avatarUrl: null }),
         name: r.name,
         content: parseJsonOr(r.content_json, { type: "doc", content: [] }),
         wordCount: r.word_count || 0,
@@ -106,113 +133,271 @@ function rowToVersion(r) {
     };
 }
 
-export default {
-    async fetch(request, env) {
-        if (request.method === "OPTIONS") {
-            return new Response(null, { status: 204, headers: CORS_HEADERS });
-        }
+function createD1Adapter(d1) {
+    return {
+        async countUsers() {
+            const row = await d1.prepare("SELECT COUNT(*) AS n FROM users").first();
+            return Number(row?.n ?? 0);
+        },
 
-        if (!(await isAuthed(request, env))) {
-            return json(401, { error: "unauthorized" });
-        }
+        async getUserByUsername(username) {
+            const row = await d1.prepare("SELECT * FROM users WHERE LOWER(username) = LOWER(?)").bind(username).first();
+            return rowToUser(row);
+        },
 
-        const url = new URL(request.url);
-        const pathname = url.pathname.replace(/\/+$/, "") || "/";
+        async getUserById(id) {
+            const row = await d1.prepare("SELECT * FROM users WHERE id = ?").bind(id).first();
+            return rowToUser(row);
+        },
 
-        try {
-            if (request.method === "GET" && pathname === "/api/health") {
-                const [sc, sh] = await env.DB.batch([
-                    env.DB.prepare("SELECT COUNT(*) AS n FROM scripts"),
-                    env.DB.prepare("SELECT COUNT(*) AS n FROM shelves")
-                ]);
-                return json(200, {
-                    ok: true,
-                    scripts: sc.results?.[0]?.n ?? 0,
-                    shelves: sh.results?.[0]?.n ?? 0
-                });
+        async listUsers() {
+            const { results } = await d1.prepare(
+                `SELECT u.id, u.username, u.display_name, u.role, u.disabled, u.created_at, u.updated_at,
+                    (SELECT COUNT(*) FROM scripts s WHERE s.owner_id = u.id) AS script_count,
+                    (SELECT COUNT(*) FROM shelves sh WHERE sh.user_id = u.id) AS shelf_count
+                FROM users u ORDER BY u.created_at ASC`
+            ).all();
+            return (results || []).map((r) => ({
+                id: r.id,
+                username: r.username,
+                displayName: r.display_name || r.username,
+                role: r.role === "admin" ? "admin" : "user",
+                disabled: Boolean(r.disabled),
+                scriptCount: Number(r.script_count ?? 0),
+                shelfCount: Number(r.shelf_count ?? 0),
+                createdAt: r.created_at,
+                updatedAt: r.updated_at
+            }));
+        },
+
+        async createUser({ id, username, displayName, role, passwordHash, passwordSalt, now }) {
+            await d1.prepare(
+                `INSERT INTO users (id, username, display_name, role, password_hash, password_salt, disabled, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)`
+            )
+                .bind(id, username, displayName, role, passwordHash, passwordSalt, now, now)
+                .run();
+            return this.getUserById(id);
+        },
+
+        async adoptLegacyData({ ownerId, ownerJson }) {
+            const legacyScripts = await d1.prepare("SELECT COUNT(*) AS n FROM scripts WHERE owner_id = 'sync-user'").first();
+            const legacyShelves = await d1.prepare("SELECT COUNT(*) AS n FROM shelves WHERE user_id = 'sync-user'").first();
+            const legacyVersions = await d1.prepare("SELECT COUNT(*) AS n FROM versions WHERE user_id = 'sync-user'").first();
+            await d1.batch([
+                d1.prepare("UPDATE scripts SET owner_id = ?, owner_json = ?, scope = 'server' WHERE owner_id = 'sync-user'").bind(ownerId, ownerJson),
+                d1.prepare("UPDATE shelves SET user_id = ? WHERE user_id = 'sync-user'").bind(ownerId),
+                d1.prepare("UPDATE versions SET user_id = ?, user_json = ? WHERE user_id = 'sync-user'").bind(ownerId, ownerJson)
+            ]);
+            return {
+                scripts: Number(legacyScripts?.n ?? 0),
+                shelves: Number(legacyShelves?.n ?? 0),
+                versions: Number(legacyVersions?.n ?? 0)
+            };
+        },
+
+        async updateUser(id, patch) {
+            const sets = [];
+            const binds = [];
+            if (patch.displayName !== undefined) { sets.push("display_name = ?"); binds.push(patch.displayName); }
+            if (patch.role !== undefined) { sets.push("role = ?"); binds.push(patch.role); }
+            if (patch.disabled !== undefined) { sets.push("disabled = ?"); binds.push(patch.disabled ? 1 : 0); }
+            if (patch.passwordHash !== undefined) { sets.push("password_hash = ?"); binds.push(patch.passwordHash); }
+            if (patch.passwordSalt !== undefined) { sets.push("password_salt = ?"); binds.push(patch.passwordSalt); }
+            if (patch.updatedAt !== undefined) { sets.push("updated_at = ?"); binds.push(patch.updatedAt); }
+            if (sets.length > 0) {
+                binds.push(id);
+                await d1.prepare(`UPDATE users SET ${sets.join(", ")} WHERE id = ?`).bind(...binds).run();
             }
+            return this.getUserById(id);
+        },
 
-            if (request.method === "GET" && pathname === "/api/shelves") {
-                const { results } = await env.DB.prepare(
-                    "SELECT id, user_id AS userId, name, created_at AS createdAt FROM shelves ORDER BY created_at ASC"
-                ).all();
-                return json(200, results || []);
+        async deleteUser(id) {
+            await d1.batch([
+                d1.prepare("DELETE FROM sessions WHERE user_id = ?").bind(id),
+                d1.prepare("DELETE FROM versions WHERE screenplay_id IN (SELECT id FROM scripts WHERE owner_id = ?) OR user_id = ?").bind(id, id),
+                d1.prepare("DELETE FROM scripts WHERE owner_id = ?").bind(id),
+                d1.prepare("DELETE FROM shelves WHERE user_id = ?").bind(id),
+                d1.prepare("DELETE FROM users WHERE id = ?").bind(id)
+            ]);
+        },
+
+        async createSession({ id, tokenHash, userId, label, expiresAt, now }) {
+            await d1.prepare(
+                "INSERT INTO sessions (id, token_hash, user_id, label, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?)"
+            )
+                .bind(id, tokenHash, userId, label, expiresAt, now)
+                .run();
+        },
+
+        async getSessionAndUser(tokenHash, nowIso) {
+            const row = await d1.prepare(
+                `SELECT s.id AS sid, s.label AS slabel, s.expires_at AS sexpires, s.created_at AS screated, u.*
+                FROM sessions s JOIN users u ON u.id = s.user_id
+                WHERE s.token_hash = ?`
+            )
+                .bind(tokenHash)
+                .first();
+            if (!row) return null;
+            if (row.sexpires && row.sexpires < nowIso) {
+                await d1.prepare("DELETE FROM sessions WHERE id = ?").bind(row.sid).run().catch(() => {});
+                return null;
             }
+            return {
+                session: {
+                    id: row.sid,
+                    label: row.slabel,
+                    expiresAt: row.sexpires,
+                    createdAt: row.screated
+                },
+                user: rowToUser(row)
+            };
+        },
 
-            if (request.method === "POST" && pathname === "/api/shelves") {
-                const body = await readJson(request);
-                const id = String(body.id || crypto.randomUUID());
-                const name = String(body.name || "Untitled Shelf").trim();
-                const createdAt = body.createdAt || new Date().toISOString();
-                await env.DB.prepare(
-                    "INSERT INTO shelves (id, user_id, name, created_at) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET name = excluded.name"
+        async listUserSessions(userId) {
+            const { results } = await d1.prepare(
+                "SELECT id, label, created_at AS createdAt, expires_at AS expiresAt FROM sessions WHERE user_id = ? ORDER BY created_at DESC"
+            )
+                .bind(userId)
+                .all();
+            return results || [];
+        },
+
+        async deleteSessionByTokenHash(tokenHash) {
+            await d1.prepare("DELETE FROM sessions WHERE token_hash = ?").bind(tokenHash).run();
+        },
+
+        async deleteSessionById(id, userId) {
+            const res = await d1.prepare("DELETE FROM sessions WHERE id = ? AND user_id = ?").bind(id, userId).run();
+            return Number(res.meta?.changes ?? 0) > 0;
+        },
+
+        async deleteAllUserSessions(userId, exceptSessionId) {
+            if (exceptSessionId) {
+                await d1.prepare("DELETE FROM sessions WHERE user_id = ? AND id != ?").bind(userId, exceptSessionId).run();
+            } else {
+                await d1.prepare("DELETE FROM sessions WHERE user_id = ?").bind(userId).run();
+            }
+        },
+
+        async getUserStats(userId) {
+            const [sc, sh, vs, ss] = await d1.batch([
+                d1.prepare("SELECT COUNT(*) AS n FROM scripts WHERE owner_id = ?").bind(userId),
+                d1.prepare("SELECT COUNT(*) AS n FROM shelves WHERE user_id = ?").bind(userId),
+                d1.prepare("SELECT COUNT(*) AS n FROM versions WHERE screenplay_id IN (SELECT id FROM scripts WHERE owner_id = ?)").bind(userId),
+                d1.prepare("SELECT COUNT(*) AS n FROM sessions WHERE user_id = ?").bind(userId)
+            ]);
+            return {
+                scripts: Number(sc.results?.[0]?.n ?? 0),
+                shelves: Number(sh.results?.[0]?.n ?? 0),
+                versions: Number(vs.results?.[0]?.n ?? 0),
+                sessions: Number(ss.results?.[0]?.n ?? 0)
+            };
+        },
+
+        async listShelves(userId) {
+            const { results } = await d1.prepare(
+                "SELECT id, user_id AS userId, name, created_at AS createdAt FROM shelves WHERE user_id = ? ORDER BY created_at ASC"
+            )
+                .bind(userId)
+                .all();
+            return results || [];
+        },
+
+        async upsertShelf(userId, { id, name, createdAt }) {
+            const existing = await d1.prepare("SELECT user_id FROM shelves WHERE id = ?").bind(id).first();
+            if (existing && existing.user_id !== userId) {
+                throw new HttpError(403, "shelf not owned by account");
+            }
+            if (existing) {
+                await d1.prepare("UPDATE shelves SET name = ? WHERE id = ? AND user_id = ?").bind(name, id, userId).run();
+            } else {
+                await d1.prepare("INSERT INTO shelves (id, user_id, name, created_at) VALUES (?, ?, ?, ?)").bind(id, userId, name, createdAt).run();
+            }
+            return { id, userId, name, createdAt };
+        },
+
+        async renameShelf(userId, id, name) {
+            const res = await d1.prepare("UPDATE shelves SET name = ? WHERE id = ? AND user_id = ?").bind(name, id, userId).run();
+            if (!res.meta?.changes) return null;
+            return d1.prepare("SELECT id, user_id AS userId, name, created_at AS createdAt FROM shelves WHERE id = ?").bind(id).first();
+        },
+
+        async deleteShelf(userId, id) {
+            await d1.batch([
+                d1.prepare("DELETE FROM shelves WHERE id = ? AND user_id = ?").bind(id, userId),
+                d1.prepare("UPDATE scripts SET shelf_id = NULL WHERE shelf_id = ? AND owner_id = ?").bind(id, userId)
+            ]);
+        },
+
+        async listScripts(userId, full) {
+            const { results } = await d1.prepare("SELECT * FROM scripts WHERE owner_id = ? ORDER BY updated_at DESC").bind(userId).all();
+            const rows = results || [];
+            return full ? rows.map(rowToScript) : rows.map(rowToSummary);
+        },
+
+        async getScript(userId, id) {
+            const row = await d1.prepare("SELECT * FROM scripts WHERE id = ? AND owner_id = ?").bind(id, userId).first();
+            return row ? rowToScript(row) : null;
+        },
+
+        async upsertScript(userId, owner, body) {
+            const now = new Date().toISOString();
+            const id = String(body.id || crypto.randomUUID());
+            const existing = await d1.prepare("SELECT id, owner_id, beat_board_json FROM scripts WHERE id = ?").bind(id).first();
+            if (existing && existing.owner_id !== userId) {
+                throw new HttpError(403, "script not owned by account");
+            }
+            const title = String(body.title || "Untitled Screenplay").trim() || "Untitled Screenplay";
+            const content = body.content ?? { type: "doc", content: [{ type: "sceneHeading", content: [] }] };
+            const titlePage = body.titlePage ?? null;
+            const beatBoardJson =
+                body.beatBoard !== undefined
+                    ? body.beatBoard === null
+                        ? null
+                        : JSON.stringify(body.beatBoard)
+                    : existing?.beat_board_json ?? null;
+            const shelfId = body.shelfId ?? null;
+            const category = body.category ?? null;
+            const wordCount = Number(body.wordCount || 0);
+            const sceneCount = Number(body.sceneCount || 0);
+            const createdAt = body.createdAt || now;
+            const updatedAt = body.updatedAt || now;
+
+            if (existing) {
+                await d1.prepare(
+                    `UPDATE scripts SET
+                        owner_json = ?, title = ?, content_json = ?, title_page_json = ?,
+                        beat_board_json = ?, shelf_id = ?, category = ?, scope = 'server',
+                        word_count = ?, scene_count = ?, updated_at = ?
+                    WHERE id = ? AND owner_id = ?`
                 )
-                    .bind(id, "sync-user", name, createdAt)
+                    .bind(
+                        JSON.stringify(owner),
+                        title,
+                        JSON.stringify(content),
+                        titlePage === null ? null : JSON.stringify(titlePage),
+                        beatBoardJson,
+                        shelfId,
+                        category,
+                        wordCount,
+                        sceneCount,
+                        updatedAt,
+                        id,
+                        userId
+                    )
                     .run();
-                return json(201, { id, userId: "sync-user", name, createdAt });
-            }
-
-            const shelfDel = pathname.match(/^\/api\/shelves\/([^/]+)$/);
-            if (request.method === "DELETE" && shelfDel) {
-                const id = decodeURIComponent(shelfDel[1]);
-                await env.DB.batch([
-                    env.DB.prepare("DELETE FROM shelves WHERE id = ?").bind(id),
-                    env.DB.prepare("UPDATE scripts SET shelf_id = NULL WHERE shelf_id = ?").bind(id)
-                ]);
-                return json(200, { ok: true });
-            }
-
-            if (request.method === "GET" && pathname === "/api/scripts") {
-                const full = url.searchParams.get("full") === "1";
-                const { results } = await env.DB.prepare("SELECT * FROM scripts ORDER BY updated_at DESC").all();
-                const rows = results || [];
-                return json(200, full ? rows.map(rowToScript) : rows.map(rowToSummary));
-            }
-
-            if (request.method === "POST" && pathname === "/api/scripts") {
-                const body = await readJson(request);
-                const now = new Date().toISOString();
-                const id = String(body.id || crypto.randomUUID());
-                const existing = await env.DB.prepare("SELECT id, beat_board_json FROM scripts WHERE id = ?").bind(id).first();
-                const owner = body.owner || { id: "sync-user", username: "Writer", avatarUrl: null };
-                const title = String(body.title || "Untitled Screenplay").trim();
-                const content = body.content ?? { type: "doc", content: [{ type: "sceneHeading", content: [] }] };
-                const titlePage = body.titlePage ?? null;
-                const beatBoardJson =
-                    body.beatBoard !== undefined
-                        ? body.beatBoard === null
-                            ? null
-                            : JSON.stringify(body.beatBoard)
-                        : existing?.beat_board_json ?? null;
-                const shelfId = body.shelfId ?? null;
-                const category = body.category ?? null;
-                const wordCount = Number(body.wordCount || 0);
-                const sceneCount = Number(body.sceneCount || 0);
-                const createdAt = body.createdAt || now;
-                const updatedAt = body.updatedAt || now;
-
-                await env.DB.prepare(
+            } else {
+                await d1.prepare(
                     `INSERT INTO scripts (
                         id, owner_id, owner_json, title, content_json, title_page_json,
                         beat_board_json, shelf_id, category, scope, word_count, scene_count,
                         created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'studio', ?, ?, ?, ?)
-                    ON CONFLICT(id) DO UPDATE SET
-                        owner_json = excluded.owner_json,
-                        title = excluded.title,
-                        content_json = excluded.content_json,
-                        title_page_json = excluded.title_page_json,
-                        beat_board_json = excluded.beat_board_json,
-                        shelf_id = excluded.shelf_id,
-                        category = excluded.category,
-                        scope = 'studio',
-                        word_count = excluded.word_count,
-                        scene_count = excluded.scene_count,
-                        updated_at = excluded.updated_at`
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'server', ?, ?, ?, ?)`
                 )
                     .bind(
                         id,
-                        "sync-user",
+                        userId,
                         JSON.stringify(owner),
                         title,
                         JSON.stringify(content),
@@ -226,120 +411,106 @@ export default {
                         updatedAt
                     )
                     .run();
-
-                const saved = await env.DB.prepare("SELECT * FROM scripts WHERE id = ?").bind(id).first();
-                return json(existing ? 200 : 201, rowToScript(saved));
             }
+            const saved = await d1.prepare("SELECT * FROM scripts WHERE id = ?").bind(id).first();
+            return { created: !existing, script: rowToScript(saved) };
+        },
 
-            const scriptMatch = pathname.match(/^\/api\/scripts\/([^/]+)$/);
-            if (scriptMatch) {
-                const id = decodeURIComponent(scriptMatch[1]);
+        async patchScript(userId, id, body) {
+            const prev = await d1.prepare("SELECT * FROM scripts WHERE id = ? AND owner_id = ?").bind(id, userId).first();
+            if (!prev) return null;
+            const title = body.title !== undefined ? String(body.title).trim() || prev.title : prev.title;
+            const contentJson = body.content !== undefined ? JSON.stringify(body.content) : prev.content_json;
+            const titlePageJson =
+                body.titlePage !== undefined
+                    ? body.titlePage === null
+                        ? null
+                        : JSON.stringify(body.titlePage)
+                    : prev.title_page_json;
+            const beatBoardJson =
+                body.beatBoard !== undefined
+                    ? body.beatBoard === null
+                        ? null
+                        : JSON.stringify(body.beatBoard)
+                    : prev.beat_board_json;
+            const shelfId = body.shelfId !== undefined ? body.shelfId : prev.shelf_id;
+            const category = body.category !== undefined ? body.category : prev.category;
+            const wordCount = body.wordCount !== undefined ? Number(body.wordCount) : prev.word_count;
+            const sceneCount = body.sceneCount !== undefined ? Number(body.sceneCount) : prev.scene_count;
+            const updatedAt = body.updatedAt || new Date().toISOString();
 
-                if (request.method === "GET") {
-                    const row = await env.DB.prepare("SELECT * FROM scripts WHERE id = ?").bind(id).first();
-                    if (!row) return json(404, { error: "not found" });
-                    return json(200, rowToScript(row));
-                }
+            await d1.prepare(
+                `UPDATE scripts SET
+                    title = ?, content_json = ?, title_page_json = ?, beat_board_json = ?,
+                    shelf_id = ?, category = ?, scope = 'server', word_count = ?, scene_count = ?, updated_at = ?
+                WHERE id = ? AND owner_id = ?`
+            )
+                .bind(title, contentJson, titlePageJson, beatBoardJson, shelfId, category, wordCount, sceneCount, updatedAt, id, userId)
+                .run();
+            const updated = await d1.prepare("SELECT * FROM scripts WHERE id = ?").bind(id).first();
+            return rowToScript(updated);
+        },
 
-                if (request.method === "PATCH") {
-                    const prev = await env.DB.prepare("SELECT * FROM scripts WHERE id = ?").bind(id).first();
-                    if (!prev) return json(404, { error: "not found" });
-                    const body = await readJson(request);
-                    const title = body.title !== undefined ? String(body.title).trim() || prev.title : prev.title;
-                    const contentJson = body.content !== undefined ? JSON.stringify(body.content) : prev.content_json;
-                    const titlePageJson =
-                        body.titlePage !== undefined
-                            ? body.titlePage === null
-                                ? null
-                                : JSON.stringify(body.titlePage)
-                            : prev.title_page_json;
-                    const beatBoardJson =
-                        body.beatBoard !== undefined
-                            ? body.beatBoard === null
-                                ? null
-                                : JSON.stringify(body.beatBoard)
-                            : prev.beat_board_json;
-                    const shelfId = body.shelfId !== undefined ? body.shelfId : prev.shelf_id;
-                    const category = body.category !== undefined ? body.category : prev.category;
-                    const wordCount = body.wordCount !== undefined ? Number(body.wordCount) : prev.word_count;
-                    const sceneCount = body.sceneCount !== undefined ? Number(body.sceneCount) : prev.scene_count;
-                    const updatedAt = body.updatedAt || new Date().toISOString();
+        async deleteScript(userId, id) {
+            const owns = await d1.prepare("SELECT id FROM scripts WHERE id = ? AND owner_id = ?").bind(id, userId).first();
+            if (!owns) return;
+            await d1.batch([
+                d1.prepare("DELETE FROM versions WHERE screenplay_id = ?").bind(id),
+                d1.prepare("DELETE FROM scripts WHERE id = ? AND owner_id = ?").bind(id, userId)
+            ]);
+        },
 
-                    await env.DB.prepare(
-                        `UPDATE scripts SET
-                            title = ?, content_json = ?, title_page_json = ?, beat_board_json = ?,
-                            shelf_id = ?, category = ?, scope = 'studio', word_count = ?, scene_count = ?, updated_at = ?
-                        WHERE id = ?`
-                    )
-                        .bind(title, contentJson, titlePageJson, beatBoardJson, shelfId, category, wordCount, sceneCount, updatedAt, id)
-                        .run();
+        async listVersions(userId, scriptId) {
+            const owns = await d1.prepare("SELECT id FROM scripts WHERE id = ? AND owner_id = ?").bind(scriptId, userId).first();
+            if (!owns) return [];
+            const { results } = await d1.prepare(
+                "SELECT * FROM versions WHERE screenplay_id = ? ORDER BY created_at DESC"
+            )
+                .bind(scriptId)
+                .all();
+            return (results || []).map(rowToVersion);
+        },
 
-                    const updated = await env.DB.prepare("SELECT * FROM scripts WHERE id = ?").bind(id).first();
-                    return json(200, rowToScript(updated));
-                }
+        async createVersion(userId, owner, scriptId, body) {
+            const owns = await d1.prepare("SELECT id FROM scripts WHERE id = ? AND owner_id = ?").bind(scriptId, userId).first();
+            if (!owns) return null;
+            const id = String(body.id || crypto.randomUUID());
+            const name = String(body.name || `Snapshot ${new Date().toISOString()}`).trim();
+            const content = body.content ?? { type: "doc", content: [] };
+            const wordCount = Number(body.wordCount || 0);
+            const sceneCount = Number(body.sceneCount || 0);
+            const createdAt = body.createdAt || new Date().toISOString();
+            await d1.prepare(
+                `INSERT INTO versions (
+                    id, screenplay_id, user_id, user_json, name, content_json, word_count, scene_count, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            )
+                .bind(id, scriptId, userId, JSON.stringify(owner), name, JSON.stringify(content), wordCount, sceneCount, createdAt)
+                .run();
+            return { id, screenplayId: scriptId, userId, user: owner, name, content, wordCount, sceneCount, createdAt };
+        },
 
-                if (request.method === "DELETE") {
-                    await env.DB.batch([
-                        env.DB.prepare("DELETE FROM versions WHERE screenplay_id = ?").bind(id),
-                        env.DB.prepare("DELETE FROM scripts WHERE id = ?").bind(id)
-                    ]);
-                    return json(200, { ok: true });
-                }
-            }
-
-            const versionsMatch = pathname.match(/^\/api\/scripts\/([^/]+)\/versions$/);
-            if (versionsMatch) {
-                const scriptId = decodeURIComponent(versionsMatch[1]);
-                if (request.method === "GET") {
-                    const { results } = await env.DB.prepare(
-                        "SELECT * FROM versions WHERE screenplay_id = ? ORDER BY created_at DESC"
-                    )
-                        .bind(scriptId)
-                        .all();
-                    return json(200, (results || []).map(rowToVersion));
-                }
-                if (request.method === "POST") {
-                    const body = await readJson(request);
-                    const id = String(body.id || crypto.randomUUID());
-                    const user = { id: "sync-user", username: "Writer", avatarUrl: null };
-                    const name = String(body.name || `Snapshot ${new Date().toISOString()}`).trim();
-                    const content = body.content ?? { type: "doc", content: [] };
-                    const wordCount = Number(body.wordCount || 0);
-                    const sceneCount = Number(body.sceneCount || 0);
-                    const createdAt = new Date().toISOString();
-                    await env.DB.prepare(
-                        `INSERT INTO versions (
-                            id, screenplay_id, user_id, user_json, name, content_json, word_count, scene_count, created_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-                    )
-                        .bind(id, scriptId, "sync-user", JSON.stringify(user), name, JSON.stringify(content), wordCount, sceneCount, createdAt)
-                        .run();
-                    return json(201, { id, screenplayId: scriptId, userId: "sync-user", user, name, content, wordCount, sceneCount, createdAt });
-                }
-            }
-
-            const restoreMatch = pathname.match(/^\/api\/scripts\/([^/]+)\/versions\/([^/]+)\/restore$/);
-            if (request.method === "POST" && restoreMatch) {
-                const scriptId = decodeURIComponent(restoreMatch[1]);
-                const versionId = decodeURIComponent(restoreMatch[2]);
-                const ver = await env.DB.prepare("SELECT * FROM versions WHERE id = ? AND screenplay_id = ?")
-                    .bind(versionId, scriptId)
-                    .first();
-                const prev = await env.DB.prepare("SELECT id FROM scripts WHERE id = ?").bind(scriptId).first();
-                if (!ver || !prev) return json(404, { error: "not found" });
-                const updatedAt = new Date().toISOString();
-                await env.DB.prepare(
-                    "UPDATE scripts SET content_json = ?, word_count = ?, scene_count = ?, updated_at = ? WHERE id = ?"
-                )
-                    .bind(ver.content_json, ver.word_count, ver.scene_count, updatedAt, scriptId)
-                    .run();
-                const updated = await env.DB.prepare("SELECT * FROM scripts WHERE id = ?").bind(scriptId).first();
-                return json(200, rowToScript(updated));
-            }
-
-            return json(404, { error: "not found" });
-        } catch (err) {
-            return json(400, { error: err instanceof Error ? err.message : "bad request" });
+        async restoreVersion(userId, scriptId, versionId) {
+            const owns = await d1.prepare("SELECT id FROM scripts WHERE id = ? AND owner_id = ?").bind(scriptId, userId).first();
+            if (!owns) return null;
+            const ver = await d1.prepare("SELECT * FROM versions WHERE id = ? AND screenplay_id = ?").bind(versionId, scriptId).first();
+            if (!ver) return null;
+            const updatedAt = new Date().toISOString();
+            await d1.prepare(
+                "UPDATE scripts SET content_json = ?, word_count = ?, scene_count = ?, updated_at = ? WHERE id = ? AND owner_id = ?"
+            )
+                .bind(ver.content_json, ver.word_count, ver.scene_count, updatedAt, scriptId, userId)
+                .run();
+            const updated = await d1.prepare("SELECT * FROM scripts WHERE id = ?").bind(scriptId).first();
+            return rowToScript(updated);
         }
+    };
+}
+
+export default {
+    async fetch(request, env) {
+        await ensureSchema(env.DB);
+        const handler = createServerHandler(createD1Adapter(env.DB));
+        return handler(request);
     }
 };

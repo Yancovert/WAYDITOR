@@ -172,7 +172,6 @@ export function VersionHistoryDrawer({
                             id={`${baseId}-name`}
                             type="text"
                             required
-                            placeholder="e.g. Table Read Draft"
                             value={newVersionName}
                             onChange={(e) => setNewVersionName(e.target.value)}
                             autoFocus

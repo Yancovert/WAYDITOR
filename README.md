@@ -1,6 +1,6 @@
 # WAYDITOR
 
-Offline-first screenplay editor (Next.js, TipTap, Tauri v2) with optional custom sync server.
+Offline-first screenplay editor (Next.js, TipTap, Tauri v2) with standalone Local Mode and Server Mode sync.
 
 ## Run
 ```bash
@@ -11,10 +11,12 @@ npm run desktop:build # native binary
 npm test
 ```
 
-## Sync Server
-Self-host `server/index.mjs` (Node 20+ or `server/Dockerfile`), or deploy `server/worker.mjs` on Cloudflare Workers + D1 (`WAYDITOR_TOKEN` secret).
+## Modes and Sync Server
+Self-host `server/index.mjs` (Node 20+ or `server/Dockerfile`), or deploy `server/worker.mjs` to Cloudflare Workers + D1 (`DB` binding).
 
-Set the server URL and bearer token under **Offline / Sync** in the dashboard. Scripts marked **Personal (Local only)** stay on-device; **Synced** scripts sync content, shelves, and beat boards.
+Visit your server root URL (`GET /`) in a browser to create the initial Admin account on first run and manage user accounts from the web portal. In WAYDITOR, open **Mode & Sync** to switch between **Local Mode** (on-device storage only) and **Server Mode** (username/password sync), and move or copy local scripts into your Server Space.
+
+See [docs/AUTH_AND_SYNC.md](docs/AUTH_AND_SYNC.md) for architecture, session handling, and API routes.
 
 ## Releases
-Tag pushes (`v*`) ship Linux client, server tarball, debug-signed Android `arm64` APK, and `SHA256SUMS.txt`.
+Tag pushes (`v*`) ship the Linux client, server tarball, debug-signed Android `arm64` APK, and `SHA256SUMS.txt`.

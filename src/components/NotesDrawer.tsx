@@ -83,11 +83,11 @@ export function NotesDrawer({ scriptId, isOpen, onClose }: NotesDrawerProps) {
             </div>
 
             <textarea
+                aria-label="Reference notes"
                 value={text}
                 onChange={(e) => handleChange(e.target.value)}
-                placeholder="Drop notes here, or open a local .md / .txt beatmap beside your draft..."
                 spellCheck={false}
-                className="flex-1 w-full bg-transparent text-zinc-200 text-xs font-mono leading-relaxed p-3 resize-none focus:outline-none placeholder:text-zinc-500"
+                className="flex-1 w-full bg-transparent text-zinc-200 text-xs font-mono leading-relaxed p-3 resize-none focus:outline-none"
             />
         </aside>
     );

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import type { ReactNode } from "react";
-import { StairwayLoader } from "@/components/StairwayLoader";
+import { WayditorLoader } from "@/components/WayditorLoader";
 
 interface ErrorProps {
     readonly error: Error & { readonly digest?: string };
@@ -13,7 +13,7 @@ export default function ErrorPage({ error, reset }: ErrorProps): ReactNode {
     return (
         <div className="flex min-h-dvh flex-col items-center justify-center bg-[#121214] text-neutral-100 p-6 text-center select-none">
             <div className="flex flex-col items-center gap-4 py-20 text-center">
-                <StairwayLoader size="md" />
+                <WayditorLoader size="md" />
                 <p className="text-zinc-400 font-mono text-xs tracking-wider uppercase">500</p>
                 <h1 className="text-xl font-semibold">An unexpected screenplay error occurred</h1>
                 <p className="text-zinc-400 max-w-sm text-sm">
@@ -34,7 +34,7 @@ export default function ErrorPage({ error, reset }: ErrorProps): ReactNode {
                         href="/"
                         className="inline-flex items-center justify-center rounded-md border border-zinc-700 bg-zinc-800/80 px-3 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:bg-zinc-700"
                     >
-                        Return to Desk
+                        Return to Dashboard
                     </Link>
                 </div>
             </div>

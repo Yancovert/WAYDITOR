@@ -1,47 +1,37 @@
-import type {
-    AddScreenplayCollaboratorDto,
-    BeatColumnDto,
-    CreateScreenplayDto,
-    CreateScreenplayShelfDto,
-    CreateScreenplayVersionDto,
-    ScreenplayCollaboratorDto,
-    ScreenplayDto,
-    ScreenplayEventDto,
-    ScreenplayScope,
-    ScreenplayShelfDto,
-    ScreenplaySummaryDto,
-    ScreenplayVersionDto,
-    UpdateScreenplayDto
+import {
+    authHeaders,
+    isServerAuthenticated,
+    loadAuthState,
+    saveAuthState,
+    subscribeAuthState,
+    type WayditorAuthState
+} from "@/lib/auth";
+import {
+    BEATBOARD_PREFIX,
+    LEGACY_BEATBOARD_PREFIX,
+    readMigratedStorage
+} from "@/lib/ScriptStorage";
+import {
+    normalizeScreenplayScope,
+    type BeatColumnDto,
+    type CreateScreenplayDto,
+    type CreateScreenplayShelfDto,
+    type CreateScreenplayVersionDto,
+    type ScreenplayDto,
+    type ScreenplayEventDto,
+    type ScreenplayScope,
+    type ScreenplayShelfDto,
+    type ScreenplaySummaryDto,
+    type ScreenplayVersionDto,
+    type UpdateScreenplayDto
 } from "@/contracts/screenplay";
 
-import { loadSyncConfig, syncHeaders } from "@/lib/sync";
-
-const BEATBOARD_PREFIX = "stairway_beatboard_";
-
-function readLocalBeatBoard(scriptId: string): BeatColumnDto[] | null {
-    if (typeof window === "undefined") return null;
-    try {
-        const raw = window.localStorage.getItem(`${BEATBOARD_PREFIX}${scriptId}`);
-        if (!raw) return null;
-        const parsed = JSON.parse(raw);
-        return Array.isArray(parsed) ? (parsed as BeatColumnDto[]) : null;
-    } catch {
-        return null;
-    }
+export interface SyncStatusSnapshot {
+    phase: "local" | "idle" | "syncing" | "error" | "expired";
+    pendingCount: number;
+    lastSyncedAt: string | null;
+    message: string;
 }
-
-function writeLocalBeatBoard(scriptId: string, board: BeatColumnDto[] | null | undefined): void {
-    if (typeof window === "undefined" || !Array.isArray(board)) return;
-    try {
-        window.localStorage.setItem(`${BEATBOARD_PREFIX}${scriptId}`, JSON.stringify(board));
-    } catch {}
-}
-
-// hard isolation: personal scripts live in a separate device-only store key
-// and never emit sync events or hit remote endpoints
-const STORE_KEY = "wayditor_store_v1";
-const PERSONAL_KEY = "wayditor_personal_store_v1";
-const LOCAL_USER = { id: "local-writer", username: "Lemniscate55", avatarUrl: null };
 
 interface LocalStore {
     scripts: ScreenplayDto[];
@@ -49,8 +39,42 @@ interface LocalStore {
     shelves: ScreenplayShelfDto[];
 }
 
-function emptyStore(): LocalStore {
+interface ServerCache extends LocalStore {
+    cacheKey: string;
+    pendingScriptPushes: string[];
+    pendingScriptDeletes: string[];
+    dirtyShelfIds: string[];
+    pendingShelfDeletes: string[];
+    lastSyncedAt: string | null;
+}
+
+interface CombinedStorage {
+    version: 2;
+    personal: LocalStore;
+    serverCache: ServerCache;
+    migratedLegacy: boolean;
+}
+
+const PERSONAL_KEY = "wayditor_personal_store_v1";
+const LEGACY_STORE_KEY = "wayditor_store_v1";
+const SERVER_CACHE_KEY = "wayditor_server_cache_v1";
+
+function emptyLocalStore(): LocalStore {
     return { scripts: [], versions: {}, shelves: [] };
+}
+
+function emptyServerCache(cacheKey = ""): ServerCache {
+    return {
+        cacheKey,
+        scripts: [],
+        versions: {},
+        shelves: [],
+        pendingScriptPushes: [],
+        pendingScriptDeletes: [],
+        dirtyShelfIds: [],
+        pendingShelfDeletes: [],
+        lastSyncedAt: null
+    };
 }
 
 function makeId(): string {
@@ -69,11 +93,100 @@ async function tauriInvoke<T>(cmd: string, args?: Record<string, unknown>): Prom
     return invoke<T>(cmd, args);
 }
 
-let memoryStore: LocalStore | null = null;
+export function currentWriterSummary(auth: WayditorAuthState = loadAuthState()) {
+    if (isServerAuthenticated(auth) && auth.user) {
+        return {
+            id: auth.user.id,
+            username: auth.user.displayName || auth.user.username,
+            avatarUrl: null
+        };
+    }
+    return {
+        id: "local",
+        username: auth.localName || "Writer",
+        avatarUrl: null
+    };
+}
+
+function serverCacheKey(auth: WayditorAuthState): string {
+    if (!isServerAuthenticated(auth) || !auth.user) return "";
+    return `${auth.serverUrl}::${auth.user.id}`;
+}
+
+function readLocalBeatBoard(scriptId: string): BeatColumnDto[] | null {
+    const raw = readMigratedStorage(`${BEATBOARD_PREFIX}${scriptId}`, `${LEGACY_BEATBOARD_PREFIX}${scriptId}`);
+    if (!raw) return null;
+    try {
+        const parsed = JSON.parse(raw);
+        return Array.isArray(parsed) ? (parsed as BeatColumnDto[]) : null;
+    } catch {
+        return null;
+    }
+}
+
+function writeLocalBeatBoard(scriptId: string, board: BeatColumnDto[] | null | undefined): void {
+    if (typeof window === "undefined" || !Array.isArray(board)) return;
+    try {
+        window.localStorage.setItem(`${BEATBOARD_PREFIX}${scriptId}`, JSON.stringify(board));
+    } catch {}
+}
+
+let memorySnapshot: CombinedStorage | null = null;
 const eventListeners = new Map<string, Set<(event: ScreenplayEventDto) => void>>();
+const syncStatusListeners = new Set<(status: SyncStatusSnapshot) => void>();
+let currentSyncStatus: SyncStatusSnapshot = {
+    phase: "local",
+    pendingCount: 0,
+    lastSyncedAt: null,
+    message: "Local mode"
+};
+let backgroundFlushTimer: ReturnType<typeof setTimeout> | null = null;
+let syncInFlight: Promise<number> | null = null;
+
+function setSyncStatus(next: SyncStatusSnapshot): void {
+    currentSyncStatus = next;
+    for (const listener of syncStatusListeners) {
+        listener(next);
+    }
+}
+
+export function getSyncStatus(): SyncStatusSnapshot {
+    return currentSyncStatus;
+}
+
+export function subscribeSyncStatus(listener: (status: SyncStatusSnapshot) => void): () => void {
+    syncStatusListeners.add(listener);
+    listener(currentSyncStatus);
+    return () => {
+        syncStatusListeners.delete(listener);
+    };
+}
+
+function computeStatusSnapshot(auth: WayditorAuthState, cache: ServerCache, overrides?: Partial<SyncStatusSnapshot>): SyncStatusSnapshot {
+    if (!isServerAuthenticated(auth)) {
+        return {
+            phase: "local",
+            pendingCount: 0,
+            lastSyncedAt: null,
+            message: "Local only",
+            ...overrides
+        };
+    }
+    const pendingCount =
+        cache.pendingScriptPushes.length +
+        cache.pendingScriptDeletes.length +
+        cache.dirtyShelfIds.length +
+        cache.pendingShelfDeletes.length;
+    return {
+        phase: "idle",
+        pendingCount,
+        lastSyncedAt: cache.lastSyncedAt,
+        message: pendingCount > 0 ? `${pendingCount} pending change(s)` : "Synced",
+        ...overrides
+    };
+}
 
 function emitEvent(event: ScreenplayEventDto, scope: ScreenplayScope = "local") {
-    // never broadcast personal scripts over collaboration/sync channels
     if (scope === "local") return;
     const listeners = eventListeners.get(event.scriptId);
     if (!listeners) return;
@@ -82,77 +195,199 @@ function emitEvent(event: ScreenplayEventDto, scope: ScreenplayScope = "local") 
     }
 }
 
-async function readStore(): Promise<LocalStore> {
-    if (memoryStore) return memoryStore;
+function normalizeScript(raw: any, forcedScope?: ScreenplayScope): ScreenplayDto {
+    const scope = forcedScope ?? normalizeScreenplayScope(raw?.scope);
+    const ownerUsername = raw?.owner?.username === "Lemniscate55" ? "Writer" : raw?.owner?.username || "Writer";
+    const ownerId = raw?.ownerId === "local-writer" ? "local" : raw?.ownerId || "local";
+    return {
+        id: String(raw.id),
+        ownerId,
+        owner: { id: ownerId, username: ownerUsername, avatarUrl: raw?.owner?.avatarUrl ?? null },
+        title: String(raw.title || "Untitled Screenplay"),
+        content: raw.content ?? defaultContent(),
+        titlePage: raw.titlePage ?? null,
+        beatBoard: raw.beatBoard ?? null,
+        shelfId: raw.shelfId ?? null,
+        category: raw.category ?? null,
+        scope,
+        wordCount: Number(raw.wordCount || 0),
+        sceneCount: Number(raw.sceneCount || 0),
+        createdAt: raw.createdAt || new Date().toISOString(),
+        updatedAt: raw.updatedAt || new Date().toISOString()
+    };
+}
+
+function mergeVersionsRecord(a: Record<string, ScreenplayVersionDto[]>, b: Record<string, ScreenplayVersionDto[]>) {
+    const out: Record<string, ScreenplayVersionDto[]> = { ...a };
+    for (const [sid, list] of Object.entries(b)) {
+        if (!Array.isArray(list)) continue;
+        const existing = out[sid] ?? [];
+        const seen = new Set(existing.map((v) => v.id));
+        out[sid] = [...existing, ...list.filter((v) => !seen.has(v.id))];
+    }
+    return out;
+}
+
+function parseCombinedFromLegacyBlob(parsed: any, auth: WayditorAuthState): CombinedStorage {
+    if (parsed && parsed.version === 2 && parsed.personal) {
+        const personal: LocalStore = {
+            scripts: Array.isArray(parsed.personal.scripts) ? parsed.personal.scripts.map((s: any) => normalizeScript(s, "local")) : [],
+            versions: parsed.personal.versions && typeof parsed.personal.versions === "object" ? parsed.personal.versions : {},
+            shelves: Array.isArray(parsed.personal.shelves) ? parsed.personal.shelves : []
+        };
+        const expectedKey = serverCacheKey(auth);
+        const rawCache = parsed.serverCache || {};
+        const cacheMatches = !expectedKey || !rawCache.cacheKey || rawCache.cacheKey === expectedKey;
+        const serverCache: ServerCache = cacheMatches
+            ? {
+                  cacheKey: expectedKey || String(rawCache.cacheKey || ""),
+                  scripts: Array.isArray(rawCache.scripts) ? rawCache.scripts.map((s: any) => normalizeScript(s, "server")) : [],
+                  versions: rawCache.versions && typeof rawCache.versions === "object" ? rawCache.versions : {},
+                  shelves: Array.isArray(rawCache.shelves) ? rawCache.shelves : [],
+                  pendingScriptPushes: Array.isArray(rawCache.pendingScriptPushes) ? rawCache.pendingScriptPushes : [],
+                  pendingScriptDeletes: Array.isArray(rawCache.pendingScriptDeletes) ? rawCache.pendingScriptDeletes : [],
+                  dirtyShelfIds: Array.isArray(rawCache.dirtyShelfIds) ? rawCache.dirtyShelfIds : [],
+                  pendingShelfDeletes: Array.isArray(rawCache.pendingShelfDeletes) ? rawCache.pendingShelfDeletes : [],
+                  lastSyncedAt: rawCache.lastSyncedAt || null
+              }
+            : emptyServerCache(expectedKey);
+        return { version: 2, personal, serverCache, migratedLegacy: true };
+    }
+
+    // upgrade v1 flat store safely by preserving all prior local drafts under Personal
+    const oldScripts = Array.isArray(parsed?.scripts) ? parsed.scripts.map((s: any) => normalizeScript(s, "local")) : [];
+    const oldShelves = Array.isArray(parsed?.shelves) ? parsed.shelves : [];
+    const oldVersions = parsed?.versions && typeof parsed.versions === "object" ? parsed.versions : {};
+    return {
+        version: 2,
+        personal: { scripts: oldScripts, versions: oldVersions, shelves: oldShelves },
+        serverCache: emptyServerCache(serverCacheKey(auth)),
+        migratedLegacy: true
+    };
+}
+
+async function readStorage(): Promise<CombinedStorage> {
+    const auth = loadAuthState();
+    const expectedKey = serverCacheKey(auth);
+
+    if (memorySnapshot) {
+        if (expectedKey && memorySnapshot.serverCache.cacheKey && memorySnapshot.serverCache.cacheKey !== expectedKey) {
+            memorySnapshot.serverCache = emptyServerCache(expectedKey);
+        } else if (expectedKey && !memorySnapshot.serverCache.cacheKey) {
+            memorySnapshot.serverCache.cacheKey = expectedKey;
+        }
+        return memorySnapshot;
+    }
+
     try {
         if (hasTauri()) {
             const raw = await tauriInvoke<string | null>("wayditor_load_store");
             if (raw) {
-                const parsed = JSON.parse(raw) as Partial<LocalStore>;
-                memoryStore = {
-                    scripts: Array.isArray(parsed.scripts)
-                        ? parsed.scripts.map((s) => ({ ...s, scope: s.scope ?? "local" }))
-                        : [],
-                    versions: parsed.versions && typeof parsed.versions === "object" ? parsed.versions : {},
-                    shelves: Array.isArray(parsed.shelves) ? parsed.shelves : []
-                };
-                return memoryStore;
+                memorySnapshot = parseCombinedFromLegacyBlob(JSON.parse(raw), auth);
+                return memorySnapshot;
             }
         } else if (typeof window !== "undefined") {
-            const studioRaw = window.localStorage.getItem(STORE_KEY);
             const personalRaw = window.localStorage.getItem(PERSONAL_KEY);
-            const studioParsed = studioRaw ? (JSON.parse(studioRaw) as Partial<LocalStore>) : {};
+            const legacyRaw = window.localStorage.getItem(LEGACY_STORE_KEY);
+            const cacheRaw = window.localStorage.getItem(SERVER_CACHE_KEY);
+
             const personalParsed = personalRaw ? (JSON.parse(personalRaw) as Partial<LocalStore>) : {};
-            const mergedScripts: ScreenplayDto[] = [
-                ...(Array.isArray(studioParsed.scripts)
-                    ? studioParsed.scripts.map((s) => ({ ...s, scope: s.scope ?? ("studio" as const) }))
-                    : []),
-                ...(Array.isArray(personalParsed.scripts)
-                    ? personalParsed.scripts.map((s) => ({ ...s, scope: "local" as const }))
-                    : [])
-            ];
-            memoryStore = {
-                scripts: mergedScripts,
-                versions: {
-                    ...(studioParsed.versions && typeof studioParsed.versions === "object" ? studioParsed.versions : {}),
-                    ...(personalParsed.versions && typeof personalParsed.versions === "object" ? personalParsed.versions : {})
+            const legacyParsed = legacyRaw ? (JSON.parse(legacyRaw) as Partial<LocalStore>) : {};
+            const cacheParsed = cacheRaw ? (JSON.parse(cacheRaw) as Partial<ServerCache>) : {};
+
+            // fold any orphaned v0.1.4 unauthenticated scripts safely into local personal storage once
+            const personalScripts: ScreenplayDto[] = Array.isArray(personalParsed.scripts)
+                ? personalParsed.scripts.map((s) => normalizeScript(s, "local"))
+                : [];
+            const seenPersonalIds = new Set(personalScripts.map((s) => s.id));
+            if (Array.isArray(legacyParsed.scripts)) {
+                for (const s of legacyParsed.scripts) {
+                    if (s?.id && !seenPersonalIds.has(s.id)) {
+                        seenPersonalIds.add(s.id);
+                        personalScripts.push(normalizeScript(s, "local"));
+                    }
+                }
+            }
+
+            const personalShelves: ScreenplayShelfDto[] = Array.isArray(personalParsed.shelves)
+                ? personalParsed.shelves
+                : Array.isArray(legacyParsed.shelves)
+                  ? legacyParsed.shelves
+                  : [];
+
+            const cacheValid = !expectedKey || !cacheParsed.cacheKey || cacheParsed.cacheKey === expectedKey;
+            const serverCache: ServerCache = cacheValid
+                ? {
+                      cacheKey: expectedKey || String(cacheParsed.cacheKey || ""),
+                      scripts: Array.isArray(cacheParsed.scripts)
+                          ? cacheParsed.scripts.map((s) => normalizeScript(s, "server"))
+                          : [],
+                      versions: cacheParsed.versions && typeof cacheParsed.versions === "object" ? cacheParsed.versions : {},
+                      shelves: Array.isArray(cacheParsed.shelves) ? cacheParsed.shelves : [],
+                      pendingScriptPushes: Array.isArray(cacheParsed.pendingScriptPushes) ? cacheParsed.pendingScriptPushes : [],
+                      pendingScriptDeletes: Array.isArray(cacheParsed.pendingScriptDeletes) ? cacheParsed.pendingScriptDeletes : [],
+                      dirtyShelfIds: Array.isArray(cacheParsed.dirtyShelfIds) ? cacheParsed.dirtyShelfIds : [],
+                      pendingShelfDeletes: Array.isArray(cacheParsed.pendingShelfDeletes) ? cacheParsed.pendingShelfDeletes : [],
+                      lastSyncedAt: cacheParsed.lastSyncedAt || null
+                  }
+                : emptyServerCache(expectedKey);
+
+            memorySnapshot = {
+                version: 2,
+                personal: {
+                    scripts: personalScripts,
+                    versions: mergeVersionsRecord(
+                        personalParsed.versions && typeof personalParsed.versions === "object" ? personalParsed.versions : {},
+                        legacyParsed.versions && typeof legacyParsed.versions === "object" ? legacyParsed.versions : {}
+                    ),
+                    shelves: personalShelves
                 },
-                shelves: Array.isArray(studioParsed.shelves)
-                    ? studioParsed.shelves
-                    : Array.isArray(personalParsed.shelves)
-                      ? personalParsed.shelves
-                      : []
+                serverCache,
+                migratedLegacy: Boolean(legacyRaw)
             };
-            return memoryStore;
+            if (legacyRaw) {
+                window.localStorage.setItem(PERSONAL_KEY, JSON.stringify(memorySnapshot.personal));
+                window.localStorage.removeItem(LEGACY_STORE_KEY);
+            }
+            return memorySnapshot;
         }
     } catch {
-        // fall through to clean empty store if local file was corrupted
+        // fall through to clean empty store if local JSON was corrupted
     }
-    memoryStore = emptyStore();
-    return memoryStore;
+
+    memorySnapshot = {
+        version: 2,
+        personal: emptyLocalStore(),
+        serverCache: emptyServerCache(expectedKey),
+        migratedLegacy: true
+    };
+    return memorySnapshot;
 }
 
-async function writeStore(store: LocalStore): Promise<void> {
-    memoryStore = store;
+async function writeStorage(snap: CombinedStorage): Promise<void> {
+    memorySnapshot = snap;
+    const auth = loadAuthState();
+    setSyncStatus(computeStatusSnapshot(auth, snap.serverCache));
+
     if (hasTauri()) {
-        await tauriInvoke("wayditor_save_store", { payload: JSON.stringify(store) });
+        await tauriInvoke("wayditor_save_store", { payload: JSON.stringify(snap) });
         return;
     }
     if (typeof window !== "undefined") {
-        const personalIds = new Set(store.scripts.filter((s) => (s.scope ?? "local") === "local").map((s) => s.id));
-        const personalStore: LocalStore = {
-            scripts: store.scripts.filter((s) => personalIds.has(s.id)),
-            versions: Object.fromEntries(Object.entries(store.versions).filter(([id]) => personalIds.has(id))),
-            shelves: store.shelves
-        };
-        const studioStore: LocalStore = {
-            scripts: store.scripts.filter((s) => !personalIds.has(s.id)),
-            versions: Object.fromEntries(Object.entries(store.versions).filter(([id]) => !personalIds.has(id))),
-            shelves: store.shelves
-        };
-        window.localStorage.setItem(PERSONAL_KEY, JSON.stringify(personalStore));
-        window.localStorage.setItem(STORE_KEY, JSON.stringify(studioStore));
+        window.localStorage.setItem(PERSONAL_KEY, JSON.stringify(snap.personal));
+        window.localStorage.setItem(SERVER_CACHE_KEY, JSON.stringify(snap.serverCache));
     }
+}
+
+export function resetMemoryCache(): void {
+    memorySnapshot = null;
+}
+
+function defaultContent(): Record<string, any> {
+    return {
+        type: "doc",
+        content: [{ type: "sceneHeading", content: [] }]
+    };
 }
 
 function toSummary(s: ScreenplayDto): ScreenplaySummaryDto {
@@ -163,20 +398,87 @@ function toSummary(s: ScreenplayDto): ScreenplaySummaryDto {
         title: s.title,
         shelfId: s.shelfId,
         category: s.category,
-        scope: s.scope ?? "local",
+        scope: normalizeScreenplayScope(s.scope),
         wordCount: s.wordCount,
         sceneCount: s.sceneCount,
-        userRole: s.userRole ?? "owner",
         createdAt: s.createdAt,
         updatedAt: s.updatedAt
     };
 }
 
-function defaultContent(): Record<string, any> {
-    return {
-        type: "doc",
-        content: [{ type: "sceneHeading", content: [] }]
-    };
+function markSessionExpired(message = "Session expired - sign in again"): void {
+    const cur = loadAuthState();
+    saveAuthState({ ...cur, mode: "local", token: "", user: null });
+    setSyncStatus({ phase: "expired", pendingCount: 0, lastSyncedAt: null, message });
+}
+
+async function authedFetch(auth: WayditorAuthState, path: string, init: RequestInit = {}): Promise<Response> {
+    const headers = new Headers(authHeaders(auth.token));
+    if (init.headers) {
+        new Headers(init.headers).forEach((value, key) => {
+            headers.set(key, value);
+        });
+    }
+    const res = await fetch(`${auth.serverUrl}${path}`, {
+        ...init,
+        headers
+    });
+    if (res.status === 401 || res.status === 403) {
+        if (res.status === 401) markSessionExpired();
+        throw new Error(res.status === 401 ? "Session expired - sign in again." : "Account disabled or forbidden.");
+    }
+    return res;
+}
+
+function addUnique(list: string[], id: string): string[] {
+    return list.includes(id) ? list : [...list, id];
+}
+
+function scheduleBackgroundSync(): void {
+    if (typeof window === "undefined") return;
+    const auth = loadAuthState();
+    if (!isServerAuthenticated(auth)) return;
+    if (backgroundFlushTimer) clearTimeout(backgroundFlushTimer);
+    backgroundFlushTimer = setTimeout(() => {
+        backgroundFlushTimer = null;
+        void ScriptApiClient.syncWithServer().catch(() => {});
+    }, 600);
+}
+
+// clear in-memory server cache cleanly on sign-out or account switch
+subscribeAuthState((auth) => {
+    if (memorySnapshot) {
+        const expectedKey = serverCacheKey(auth);
+        if (!expectedKey) {
+            memorySnapshot.serverCache = emptyServerCache("");
+            if (typeof window !== "undefined" && !hasTauri()) {
+                try {
+                    window.localStorage.removeItem(SERVER_CACHE_KEY);
+                } catch {}
+            }
+            setSyncStatus(computeStatusSnapshot(auth, memorySnapshot.serverCache));
+        } else if (memorySnapshot.serverCache.cacheKey !== expectedKey) {
+            memorySnapshot.serverCache = emptyServerCache(expectedKey);
+            setSyncStatus(computeStatusSnapshot(auth, memorySnapshot.serverCache));
+        } else {
+            setSyncStatus(computeStatusSnapshot(auth, memorySnapshot.serverCache));
+        }
+    } else {
+        setSyncStatus({
+            phase: isServerAuthenticated(auth) ? "idle" : "local",
+            pendingCount: 0,
+            lastSyncedAt: null,
+            message: isServerAuthenticated(auth) ? "Connected" : "Local only"
+        });
+    }
+});
+
+if (typeof window !== "undefined") {
+    window.addEventListener("online", () => {
+        if (isServerAuthenticated()) {
+            void ScriptApiClient.syncWithServer().catch(() => {});
+        }
+    });
 }
 
 export function subscribeToScriptEvents(scriptId: string, onEvent: (event: ScreenplayEventDto) => void): () => void {
@@ -196,97 +498,172 @@ export function subscribeToScriptEvents(scriptId: string, onEvent: (event: Scree
 
 export const ScriptApiClient = {
     async listScripts(): Promise<ScreenplaySummaryDto[]> {
-        const store = await readStore();
-        return [...store.scripts]
+        const auth = loadAuthState();
+        const snap = await readStorage();
+        const combined = isServerAuthenticated(auth)
+            ? [...snap.serverCache.scripts, ...snap.personal.scripts]
+            : [...snap.personal.scripts];
+        return combined
             .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
             .map(toSummary);
     },
 
     async getScript(id: string): Promise<ScreenplayDto> {
-        const store = await readStore();
-        const found = store.scripts.find((s) => s.id === id);
-        if (!found) throw new Error(`Script not found: ${id}`);
-        return structuredClone(found);
+        const auth = loadAuthState();
+        const snap = await readStorage();
+        const inServer = isServerAuthenticated(auth) ? snap.serverCache.scripts.find((s) => s.id === id) : undefined;
+        const found = inServer || snap.personal.scripts.find((s) => s.id === id);
+        if (found) return structuredClone(found);
+
+        // fallback fetch direct from server if opening deep link before sync finishes
+        if (isServerAuthenticated(auth)) {
+            const res = await authedFetch(auth, `/api/scripts/${encodeURIComponent(id)}`);
+            if (res.ok) {
+                const remote = normalizeScript(await res.json(), "server");
+                snap.serverCache.scripts.push(remote);
+                await writeStorage(snap);
+                return structuredClone(remote);
+            }
+        }
+        throw new Error(`Script not found: ${id}`);
     },
 
     async createScript(input: CreateScreenplayDto): Promise<ScreenplayDto> {
-        const store = await readStore();
+        const auth = loadAuthState();
+        const snap = await readStorage();
         const now = new Date().toISOString();
-        const scope: ScreenplayScope = input.scope ?? "local";
+        const requestedScope = normalizeScreenplayScope(input.scope);
+        const targetScope: ScreenplayScope = requestedScope === "server" && isServerAuthenticated(auth) ? "server" : "local";
+        const owner = currentWriterSummary(auth);
+
         const created: ScreenplayDto = {
             id: makeId(),
-            ownerId: LOCAL_USER.id,
-            owner: LOCAL_USER,
-            title: (input.title || "Untitled Screenplay").trim(),
+            ownerId: owner.id,
+            owner,
+            title: (input.title || "Untitled Screenplay").trim() || "Untitled Screenplay",
             content: input.content ?? defaultContent(),
             titlePage: input.titlePage ?? null,
+            beatBoard: input.beatBoard ?? null,
             shelfId: input.shelfId ?? null,
             category: input.category ?? null,
-            scope,
+            scope: targetScope,
             wordCount: input.wordCount ?? 0,
             sceneCount: input.sceneCount ?? 1,
-            userRole: "owner",
-            collaborators: [],
             createdAt: now,
             updatedAt: now
         };
-        store.scripts.push(created);
-        store.versions[created.id] = [];
-        await writeStore(store);
+
+        if (targetScope === "server") {
+            snap.serverCache.scripts.push(created);
+            snap.serverCache.versions[created.id] = [];
+            snap.serverCache.pendingScriptPushes = addUnique(snap.serverCache.pendingScriptPushes, created.id);
+            await writeStorage(snap);
+            scheduleBackgroundSync();
+        } else {
+            snap.personal.scripts.push(created);
+            snap.personal.versions[created.id] = [];
+            await writeStorage(snap);
+        }
         return structuredClone(created);
     },
 
     async updateScript(id: string, input: UpdateScreenplayDto): Promise<ScreenplayDto> {
-        const store = await readStore();
-        const idx = store.scripts.findIndex((s) => s.id === id);
-        if (idx === -1) throw new Error(`Script not found: ${id}`);
-        const prev = store.scripts[idx]!;
+        const auth = loadAuthState();
+        const snap = await readStorage();
         const now = new Date().toISOString();
-        const nextScope: ScreenplayScope = input.scope ?? prev.scope ?? "local";
+
+        const serverIdx = snap.serverCache.scripts.findIndex((s) => s.id === id);
+        const personalIdx = snap.personal.scripts.findIndex((s) => s.id === id);
+
+        if (serverIdx === -1 && personalIdx === -1) {
+            throw new Error(`Script not found: ${id}`);
+        }
+
+        const isCurrentlyServer = serverIdx !== -1;
+        const prev = isCurrentlyServer ? snap.serverCache.scripts[serverIdx]! : snap.personal.scripts[personalIdx]!;
+        const nextScope: ScreenplayScope = input.scope ? normalizeScreenplayScope(input.scope) : prev.scope ?? "local";
+        const finalScope: ScreenplayScope = nextScope === "server" && !isServerAuthenticated(auth) ? "local" : nextScope;
+
         const updated: ScreenplayDto = {
             ...prev,
             title: input.title !== undefined ? input.title.trim() || prev.title : prev.title,
             content: input.content !== undefined ? input.content : prev.content,
             titlePage: input.titlePage !== undefined ? input.titlePage : prev.titlePage,
+            beatBoard: input.beatBoard !== undefined ? input.beatBoard : prev.beatBoard ?? null,
             shelfId: input.shelfId !== undefined ? input.shelfId : prev.shelfId,
             category: input.category !== undefined ? input.category : prev.category,
-            scope: nextScope,
+            scope: finalScope,
             wordCount: input.wordCount !== undefined ? input.wordCount : prev.wordCount,
             sceneCount: input.sceneCount !== undefined ? input.sceneCount : prev.sceneCount,
             updatedAt: now
         };
-        store.scripts[idx] = updated;
-        await writeStore(store);
+
+        if (isCurrentlyServer && finalScope === "server") {
+            snap.serverCache.scripts[serverIdx] = updated;
+            snap.serverCache.pendingScriptPushes = addUnique(snap.serverCache.pendingScriptPushes, id);
+        } else if (!isCurrentlyServer && finalScope === "local") {
+            snap.personal.scripts[personalIdx] = updated;
+        } else if (!isCurrentlyServer && finalScope === "server") {
+            // promoted from local to server space
+            snap.personal.scripts.splice(personalIdx, 1);
+            const movedVersions = snap.personal.versions[id] ?? [];
+            Reflect.deleteProperty(snap.personal.versions, id);
+            snap.serverCache.scripts.push(updated);
+            snap.serverCache.versions[id] = [...(snap.serverCache.versions[id] ?? []), ...movedVersions];
+            snap.serverCache.pendingScriptPushes = addUnique(snap.serverCache.pendingScriptPushes, id);
+        } else {
+            // moved from server back to local only
+            snap.serverCache.scripts.splice(serverIdx, 1);
+            const movedVersions = snap.serverCache.versions[id] ?? [];
+            Reflect.deleteProperty(snap.serverCache.versions, id);
+            snap.personal.scripts.push({ ...updated, ownerId: "local" });
+            snap.personal.versions[id] = [...(snap.personal.versions[id] ?? []), ...movedVersions];
+            snap.serverCache.pendingScriptPushes = snap.serverCache.pendingScriptPushes.filter((pid) => pid !== id);
+            snap.serverCache.pendingScriptDeletes = addUnique(snap.serverCache.pendingScriptDeletes, id);
+        }
+
+        await writeStorage(snap);
+        if (finalScope === "server" || (isCurrentlyServer && finalScope === "local")) {
+            scheduleBackgroundSync();
+        }
         emitEvent(
             {
                 type: "script.updated",
                 scriptId: id,
-                userId: LOCAL_USER.id,
+                userId: updated.ownerId,
                 updatedAt: now,
                 title: updated.title,
                 wordCount: updated.wordCount,
                 sceneCount: updated.sceneCount
             },
-            nextScope
+            finalScope
         );
         return structuredClone(updated);
     },
 
     async deleteScript(id: string): Promise<void> {
-        const store = await readStore();
-        store.scripts = store.scripts.filter((s) => s.id !== id);
-        store.versions = Object.fromEntries(Object.entries(store.versions).filter(([key]) => key !== id));
-        await writeStore(store);
+        const snap = await readStorage();
+        const wasServer = snap.serverCache.scripts.some((s) => s.id === id);
+        snap.serverCache.scripts = snap.serverCache.scripts.filter((s) => s.id !== id);
+        Reflect.deleteProperty(snap.serverCache.versions, id);
+        snap.serverCache.pendingScriptPushes = snap.serverCache.pendingScriptPushes.filter((pid) => pid !== id);
+        if (wasServer) {
+            snap.serverCache.pendingScriptDeletes = addUnique(snap.serverCache.pendingScriptDeletes, id);
+        }
+
+        snap.personal.scripts = snap.personal.scripts.filter((s) => s.id !== id);
+        Reflect.deleteProperty(snap.personal.versions, id);
+        await writeStorage(snap);
+        if (wasServer) scheduleBackgroundSync();
     },
 
     async duplicateScript(id: string, targetScope?: ScreenplayScope): Promise<ScreenplayDto> {
-        const store = await readStore();
-        const source = store.scripts.find((s) => s.id === id);
-        if (!source) throw new Error(`Script not found: ${id}`);
+        const source = await this.getScript(id);
         return this.createScript({
             title: `${source.title} (Copy)`,
             content: structuredClone(source.content),
             titlePage: source.titlePage ? structuredClone(source.titlePage) : null,
+            beatBoard: source.beatBoard ? structuredClone(source.beatBoard) : null,
             shelfId: source.shelfId,
             category: source.category,
             scope: targetScope ?? source.scope ?? "local",
@@ -295,162 +672,300 @@ export const ScriptApiClient = {
         });
     },
 
-    // explicit one-way copy into local-only personal storage
     async saveLocalCopy(id: string): Promise<ScreenplayDto> {
         return this.duplicateScript(id, "local");
     },
 
-    // explicit one-way promotion into synced scope
-    async moveScriptToStudio(id: string): Promise<ScreenplayDto> {
-        const updated = await this.updateScript(id, { scope: "studio" });
-        void this.pushScriptIfSynced(updated);
-        return updated;
+    // push or copy a local personal script into the signed-in account's server space
+    async syncLocalScriptToServer(id: string, options: { move?: boolean } = {}): Promise<ScreenplayDto> {
+        const auth = loadAuthState();
+        if (!isServerAuthenticated(auth)) {
+            throw new Error("Sign in to Server Mode first.");
+        }
+        const snap = await readStorage();
+        const localScript = snap.personal.scripts.find((s) => s.id === id);
+        if (!localScript) {
+            throw new Error("Local script not found.");
+        }
+
+        // ensure any personal shelf referenced by this script exists in server cache too
+        if (localScript.shelfId && !snap.serverCache.shelves.some((sh) => sh.id === localScript.shelfId)) {
+            const localShelf = snap.personal.shelves.find((sh) => sh.id === localScript.shelfId);
+            if (localShelf) {
+                snap.serverCache.shelves.push({
+                    ...localShelf,
+                    userId: auth.user!.id
+                });
+                await writeStorage(snap);
+            }
+        }
+
+        let target: ScreenplayDto;
+        if (options.move === false) {
+            const localBoard = readLocalBeatBoard(id) ?? localScript.beatBoard ?? null;
+            target = await this.createScript({
+                title: localScript.title,
+                content: structuredClone(localScript.content),
+                titlePage: localScript.titlePage ? structuredClone(localScript.titlePage) : null,
+                beatBoard: localBoard ? structuredClone(localBoard) : null,
+                shelfId: localScript.shelfId,
+                category: localScript.category,
+                scope: "server",
+                wordCount: localScript.wordCount,
+                sceneCount: localScript.sceneCount
+            });
+            if (Array.isArray(localBoard)) writeLocalBeatBoard(target.id, localBoard);
+        } else {
+            target = await this.updateScript(id, { scope: "server" });
+        }
+        await this.syncWithServer();
+        return target;
     },
 
-    async pushScriptIfSynced(script: ScreenplayDto): Promise<void> {
-        if ((script.scope ?? "local") !== "studio") return;
-        const cfg = loadSyncConfig();
-        if (!cfg.enabled || !cfg.url) return;
-        const beatBoard = script.beatBoard ?? readLocalBeatBoard(script.id);
-        await fetch(`${cfg.url}/api/scripts`, {
-            method: "POST",
-            headers: syncHeaders(cfg),
-            body: JSON.stringify(beatBoard !== null ? { ...script, beatBoard } : script)
-        }).catch(() => undefined);
+    async syncAllLocalToServer(options: { move?: boolean } = {}): Promise<number> {
+        const auth = loadAuthState();
+        if (!isServerAuthenticated(auth)) {
+            throw new Error("Sign in to Server Mode first.");
+        }
+        const snap = await readStorage();
+        const ids = snap.personal.scripts.map((s) => s.id);
+        let movedCount = 0;
+        for (const id of ids) {
+            await this.syncLocalScriptToServer(id, options);
+            movedCount++;
+        }
+        return movedCount;
     },
 
     async syncBeatBoardIfSynced(scriptId: string | undefined, columns: BeatColumnDto[]): Promise<void> {
         if (!scriptId) return;
-        const store = await readStore();
-        const idx = store.scripts.findIndex((s) => s.id === scriptId);
+        const snap = await readStorage();
+        const idx = snap.serverCache.scripts.findIndex((s) => s.id === scriptId);
         if (idx === -1) return;
-        const script = store.scripts[idx]!;
-        if ((script.scope ?? "local") !== "studio") return;
         const now = new Date().toISOString();
-        const updated: ScreenplayDto = { ...script, beatBoard: columns, updatedAt: now };
-        store.scripts[idx] = updated;
-        await writeStore(store);
-        void this.pushScriptIfSynced(updated);
+        snap.serverCache.scripts[idx] = { ...snap.serverCache.scripts[idx]!, beatBoard: columns, updatedAt: now };
+        snap.serverCache.pendingScriptPushes = addUnique(snap.serverCache.pendingScriptPushes, scriptId);
+        await writeStorage(snap);
+        scheduleBackgroundSync();
     },
 
     async syncWithServer(): Promise<number> {
-        const cfg = loadSyncConfig();
-        if (!cfg.enabled || !cfg.url) throw new Error("No sync server configured.");
-        const store = await readStore();
-        const headers = syncHeaders(cfg);
+        if (syncInFlight) return syncInFlight;
+        syncInFlight = this._runSync().finally(() => {
+            syncInFlight = null;
+        });
+        return syncInFlight;
+    },
 
-        // sync shelves so folder organization matches on phone and desktop
-        const remoteShelvesRes = await fetch(`${cfg.url}/api/shelves`, { headers });
-        if (remoteShelvesRes.ok) {
-            const remoteShelves = (await remoteShelvesRes.json()) as ScreenplayShelfDto[];
-            const remoteShelfIds = new Set(remoteShelves.map((sh) => sh.id));
-            const localShelfIds = new Set(store.shelves.map((sh) => sh.id));
-            for (const sh of store.shelves) {
-                if (!remoteShelfIds.has(sh.id)) {
-                    await fetch(`${cfg.url}/api/shelves`, {
-                        method: "POST",
-                        headers,
-                        body: JSON.stringify(sh)
-                    }).catch(() => undefined);
-                }
-            }
-            for (const sh of remoteShelves) {
-                if (!localShelfIds.has(sh.id)) {
-                    store.shelves.push(sh);
-                }
-            }
+    async _runSync(): Promise<number> {
+        const auth = loadAuthState();
+        if (!isServerAuthenticated(auth)) {
+            throw new Error("Sign in to a server account first.");
         }
+        const snap = await readStorage();
+        const cache = snap.serverCache;
+        setSyncStatus(computeStatusSnapshot(auth, cache, { phase: "syncing", message: "Syncing..." }));
 
-        const remoteRes = await fetch(`${cfg.url}/api/scripts?full=1`, { headers });
-        if (!remoteRes.ok) throw new Error(`Sync fetch failed (HTTP ${remoteRes.status}).`);
-        const remoteScripts = (await remoteRes.json()) as ScreenplayDto[];
-        const remoteMap = new Map(remoteScripts.map((s) => [s.id, s]));
-
-        let syncedCount = 0;
-        // only push/merge scripts marked synced; personal local scripts never leave device
-        for (let i = 0; i < store.scripts.length; i++) {
-            const local = store.scripts[i]!;
-            if ((local.scope ?? "local") !== "studio") continue;
-            const remote = remoteMap.get(local.id);
-            const localBoard = readLocalBeatBoard(local.id) ?? local.beatBoard ?? null;
-            if (!remote || new Date(local.updatedAt).getTime() >= new Date(remote.updatedAt).getTime()) {
-                const payload = localBoard !== null ? { ...local, beatBoard: localBoard } : local;
-                const pushRes = await fetch(`${cfg.url}/api/scripts`, {
-                    method: "POST",
-                    headers,
-                    body: JSON.stringify(payload)
-                });
-                if (!pushRes.ok) throw new Error(`Push failed for "${local.title}" (HTTP ${pushRes.status}).`);
-                if ((!localBoard || localBoard.length === 0) && Array.isArray(remote?.beatBoard) && remote.beatBoard.length > 0) {
-                    writeLocalBeatBoard(local.id, remote.beatBoard);
-                    store.scripts[i] = { ...local, beatBoard: remote.beatBoard };
+        try {
+            // 1. flush pending deletions before pulling so deleted items don't resurrect
+            const remainingDelScripts: string[] = [];
+            for (const sid of cache.pendingScriptDeletes) {
+                const res = await authedFetch(auth, `/api/scripts/${encodeURIComponent(sid)}`, { method: "DELETE" });
+                if (!res.ok && res.status !== 404) {
+                    remainingDelScripts.push(sid);
                 }
-                syncedCount++;
-            } else {
-                store.scripts[i] = { ...remote, scope: "studio" };
+            }
+            cache.pendingScriptDeletes = remainingDelScripts;
+
+            const remainingDelShelves: string[] = [];
+            for (const shId of cache.pendingShelfDeletes) {
+                const res = await authedFetch(auth, `/api/shelves/${encodeURIComponent(shId)}`, { method: "DELETE" });
+                if (!res.ok && res.status !== 404) {
+                    remainingDelShelves.push(shId);
+                }
+            }
+            cache.pendingShelfDeletes = remainingDelShelves;
+
+            // 2. sync shelves for this user
+            const remoteShelvesRes = await authedFetch(auth, "/api/shelves");
+            if (!remoteShelvesRes.ok) {
+                throw new Error(`Shelf sync failed (HTTP ${remoteShelvesRes.status}).`);
+            }
+            const remoteShelves = (await remoteShelvesRes.json()) as ScreenplayShelfDto[];
+            const deletedShelfSet = new Set(cache.pendingShelfDeletes);
+            const dirtyShelfSet = new Set(cache.dirtyShelfIds);
+            const mergedShelvesMap = new Map<string, ScreenplayShelfDto>();
+            const remainingDirtyShelves: string[] = [];
+            for (const sh of remoteShelves) {
+                if (!deletedShelfSet.has(sh.id)) mergedShelvesMap.set(sh.id, sh);
+            }
+            for (const sh of cache.shelves) {
+                if (deletedShelfSet.has(sh.id)) continue;
+                const needsPush = dirtyShelfSet.has(sh.id) || !mergedShelvesMap.has(sh.id);
+                if (!needsPush) continue;
+                const pushRes = await authedFetch(auth, "/api/shelves", {
+                    method: "POST",
+                    body: JSON.stringify(sh)
+                });
+                if (pushRes.ok) {
+                    const savedSh = (await pushRes.json()) as ScreenplayShelfDto;
+                    mergedShelvesMap.set(savedSh.id, savedSh);
+                } else {
+                    mergedShelvesMap.set(sh.id, sh);
+                    remainingDirtyShelves.push(sh.id);
+                }
+            }
+            cache.shelves = Array.from(mergedShelvesMap.values());
+            cache.dirtyShelfIds = remainingDirtyShelves;
+
+            // 3. fetch all user scripts on server and reconcile with local dirty flags + timestamps
+            const remoteRes = await authedFetch(auth, "/api/scripts?full=1");
+            if (!remoteRes.ok) {
+                throw new Error(`Sync fetch failed (HTTP ${remoteRes.status}).`);
+            }
+            const remoteScripts = ((await remoteRes.json()) as any[]).map((r) => normalizeScript(r, "server"));
+            const remoteMap = new Map(remoteScripts.map((s) => [s.id, s]));
+            const dirtySet = new Set(cache.pendingScriptPushes);
+            const remainingPushes: string[] = [];
+            let syncedCount = 0;
+
+            for (let i = 0; i < cache.scripts.length; i++) {
+                const local = cache.scripts[i]!;
+                const remote = remoteMap.get(local.id);
+                const localBoard = readLocalBeatBoard(local.id) ?? local.beatBoard ?? null;
+                const isDirty = dirtySet.has(local.id);
+                const localNewer = !remote || new Date(local.updatedAt).getTime() >= new Date(remote.updatedAt).getTime();
+
+                if (isDirty || localNewer) {
+                    const payload = localBoard !== null ? { ...local, beatBoard: localBoard } : local;
+                    const pushRes = await authedFetch(auth, "/api/scripts", {
+                        method: "POST",
+                        body: JSON.stringify(payload)
+                    });
+                    if (!pushRes.ok) {
+                        remainingPushes.push(local.id);
+                        throw new Error(`Push failed for "${local.title}" (HTTP ${pushRes.status}).`);
+                    }
+                    const saved = normalizeScript(await pushRes.json(), "server");
+                    // also upload any locally queued version snapshots if server doesn't have them yet
+                    for (const v of cache.versions[local.id] ?? []) {
+                        await authedFetch(auth, `/api/scripts/${encodeURIComponent(local.id)}/versions`, {
+                            method: "POST",
+                            body: JSON.stringify(v)
+                        }).catch(() => {});
+                    }
+                    cache.scripts[i] = saved;
+                    if (Array.isArray(saved.beatBoard)) {
+                        writeLocalBeatBoard(saved.id, saved.beatBoard);
+                    }
+                    syncedCount++;
+                } else if (remote) {
+                    cache.scripts[i] = remote;
+                    if (Array.isArray(remote.beatBoard)) {
+                        writeLocalBeatBoard(remote.id, remote.beatBoard);
+                    }
+                    syncedCount++;
+                }
+                remoteMap.delete(local.id);
+            }
+
+            // 4. pull remaining scripts belonging to this account that aren't cached locally yet
+            const deletedScriptSet = new Set(cache.pendingScriptDeletes);
+            for (const remote of remoteMap.values()) {
+                if (deletedScriptSet.has(remote.id)) continue;
+                cache.scripts.push(remote);
+                cache.versions[remote.id] = cache.versions[remote.id] ?? [];
                 if (Array.isArray(remote.beatBoard)) {
                     writeLocalBeatBoard(remote.id, remote.beatBoard);
                 }
                 syncedCount++;
             }
-            remoteMap.delete(local.id);
-        }
 
-        // pull new remote scripts and their beat boards that do not exist locally
-        for (const remote of remoteMap.values()) {
-            store.scripts.push({ ...remote, scope: "studio" });
-            store.versions[remote.id] = store.versions[remote.id] ?? [];
-            if (Array.isArray(remote.beatBoard)) {
-                writeLocalBeatBoard(remote.id, remote.beatBoard);
+            cache.pendingScriptPushes = remainingPushes;
+            cache.lastSyncedAt = new Date().toISOString();
+            await writeStorage(snap);
+            setSyncStatus(computeStatusSnapshot(auth, cache, { phase: "idle", message: "Synced" }));
+            return syncedCount;
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : "Sync failed.";
+            const latestAuth = loadAuthState();
+            if (isServerAuthenticated(latestAuth)) {
+                setSyncStatus(computeStatusSnapshot(latestAuth, cache, { phase: "error", message: msg }));
             }
-            syncedCount++;
+            throw err;
         }
-
-        await writeStore(store);
-        return syncedCount;
     },
 
     async listVersions(scriptId: string): Promise<ScreenplayVersionDto[]> {
-        const store = await readStore();
-        return structuredClone(store.versions[scriptId] ?? []);
+        const auth = loadAuthState();
+        const snap = await readStorage();
+        const isServerScript = snap.serverCache.scripts.some((s) => s.id === scriptId);
+        if (isServerScript && isServerAuthenticated(auth)) {
+            try {
+                const res = await authedFetch(auth, `/api/scripts/${encodeURIComponent(scriptId)}/versions`);
+                if (res.ok) {
+                    const remoteVersions = (await res.json()) as ScreenplayVersionDto[];
+                    snap.serverCache.versions[scriptId] = remoteVersions;
+                    await writeStorage(snap);
+                    return structuredClone(remoteVersions);
+                }
+            } catch {}
+            return structuredClone(snap.serverCache.versions[scriptId] ?? []);
+        }
+        return structuredClone(snap.personal.versions[scriptId] ?? snap.serverCache.versions[scriptId] ?? []);
     },
 
     async createVersion(scriptId: string, input: CreateScreenplayVersionDto): Promise<ScreenplayVersionDto> {
-        const store = await readStore();
-        const script = store.scripts.find((s) => s.id === scriptId);
+        const auth = loadAuthState();
+        const snap = await readStorage();
+        const owner = currentWriterSummary(auth);
         const now = new Date().toISOString();
         const version: ScreenplayVersionDto = {
             id: makeId(),
             screenplayId: scriptId,
-            userId: LOCAL_USER.id,
-            user: LOCAL_USER,
+            userId: owner.id,
+            user: owner,
             name: input.name.trim() || `Snapshot ${new Date().toLocaleString()}`,
             content: structuredClone(input.content),
             wordCount: input.wordCount ?? 0,
             sceneCount: input.sceneCount ?? 0,
             createdAt: now
         };
-        const list = store.versions[scriptId] ?? [];
-        list.unshift(version);
-        store.versions[scriptId] = list;
-        await writeStore(store);
-        emitEvent(
-            {
-                type: "script.version_created",
-                scriptId,
-                versionId: version.id,
-                name: version.name,
-                userId: LOCAL_USER.id,
-                occurredAt: now
-            },
-            script?.scope ?? "local"
-        );
+        const isServerScript = snap.serverCache.scripts.some((s) => s.id === scriptId);
+        if (isServerScript) {
+            const list = snap.serverCache.versions[scriptId] ?? [];
+            list.unshift(version);
+            snap.serverCache.versions[scriptId] = list;
+            await writeStorage(snap);
+            if (isServerAuthenticated(auth)) {
+                await authedFetch(auth, `/api/scripts/${encodeURIComponent(scriptId)}/versions`, {
+                    method: "POST",
+                    body: JSON.stringify(version)
+                }).catch(() => {});
+            }
+            emitEvent(
+                {
+                    type: "script.version_created",
+                    scriptId,
+                    versionId: version.id,
+                    name: version.name,
+                    userId: owner.id,
+                    occurredAt: now
+                },
+                "server"
+            );
+        } else {
+            const list = snap.personal.versions[scriptId] ?? [];
+            list.unshift(version);
+            snap.personal.versions[scriptId] = list;
+            await writeStorage(snap);
+        }
         return structuredClone(version);
     },
 
     async restoreVersion(scriptId: string, versionId: string): Promise<ScreenplayDto> {
-        const store = await readStore();
-        const versions = store.versions[scriptId] ?? [];
+        const snap = await readStorage();
+        const versions = snap.serverCache.versions[scriptId] ?? snap.personal.versions[scriptId] ?? [];
         const version = versions.find((v) => v.id === versionId);
         if (!version) throw new Error(`Version not found: ${versionId}`);
         return this.updateScript(scriptId, {
@@ -461,42 +976,84 @@ export const ScriptApiClient = {
     },
 
     async listShelves(): Promise<ScreenplayShelfDto[]> {
-        const store = await readStore();
-        return structuredClone(store.shelves);
+        const auth = loadAuthState();
+        const snap = await readStorage();
+        if (!isServerAuthenticated(auth)) {
+            return structuredClone(snap.personal.shelves);
+        }
+        const byId = new Map<string, ScreenplayShelfDto>();
+        for (const sh of snap.serverCache.shelves) byId.set(sh.id, sh);
+        for (const sh of snap.personal.shelves) {
+            if (!byId.has(sh.id)) byId.set(sh.id, sh);
+        }
+        return structuredClone(Array.from(byId.values()));
     },
 
     async createShelf(input: CreateScreenplayShelfDto): Promise<ScreenplayShelfDto> {
-        const store = await readStore();
+        const auth = loadAuthState();
+        const snap = await readStorage();
+        const name = input.name.trim() || "Untitled Shelf";
+        const owner = currentWriterSummary(auth);
         const shelf: ScreenplayShelfDto = {
             id: makeId(),
-            userId: LOCAL_USER.id,
-            name: input.name.trim(),
+            userId: owner.id,
+            name,
             createdAt: new Date().toISOString()
         };
-        store.shelves.push(shelf);
-        await writeStore(store);
+        if (isServerAuthenticated(auth)) {
+            snap.serverCache.shelves.push(shelf);
+            snap.serverCache.dirtyShelfIds = addUnique(snap.serverCache.dirtyShelfIds, shelf.id);
+            await writeStorage(snap);
+            scheduleBackgroundSync();
+        } else {
+            snap.personal.shelves.push(shelf);
+            await writeStorage(snap);
+        }
         return structuredClone(shelf);
     },
 
+    async renameShelf(id: string, name: string): Promise<void> {
+        const clean = name.trim();
+        if (!clean) return;
+        const auth = loadAuthState();
+        const snap = await readStorage();
+        let touchedServer = false;
+        snap.serverCache.shelves = snap.serverCache.shelves.map((sh) => {
+            if (sh.id === id) {
+                touchedServer = true;
+                return { ...sh, name: clean };
+            }
+            return sh;
+        });
+        if (touchedServer) {
+            snap.serverCache.dirtyShelfIds = addUnique(snap.serverCache.dirtyShelfIds, id);
+        }
+        snap.personal.shelves = snap.personal.shelves.map((sh) => (sh.id === id ? { ...sh, name: clean } : sh));
+        await writeStorage(snap);
+        if (touchedServer && isServerAuthenticated(auth)) {
+            const res = await authedFetch(auth, `/api/shelves/${encodeURIComponent(id)}`, {
+                method: "PATCH",
+                body: JSON.stringify({ name: clean })
+            }).catch(() => null);
+            if (res?.ok) {
+                snap.serverCache.dirtyShelfIds = snap.serverCache.dirtyShelfIds.filter((sid) => sid !== id);
+                await writeStorage(snap);
+            }
+        }
+    },
+
     async deleteShelf(id: string): Promise<void> {
-        const store = await readStore();
-        store.shelves = store.shelves.filter((sh) => sh.id !== id);
-        store.scripts = store.scripts.map((s) => (s.shelfId === id ? { ...s, shelfId: null } : s));
-        await writeStore(store);
-    },
-
-    async addCollaborator(scriptId: string, input: AddScreenplayCollaboratorDto): Promise<ScreenplayCollaboratorDto> {
-        return {
-            id: makeId(),
-            screenplayId: scriptId,
-            userId: input.userId,
-            role: input.role ?? "editor",
-            invitedBy: LOCAL_USER.id,
-            createdAt: new Date().toISOString()
-        };
-    },
-
-    async removeCollaborator(): Promise<void> {
-        return;
+        const auth = loadAuthState();
+        const snap = await readStorage();
+        const wasServer = snap.serverCache.shelves.some((sh) => sh.id === id);
+        snap.serverCache.shelves = snap.serverCache.shelves.filter((sh) => sh.id !== id);
+        snap.serverCache.scripts = snap.serverCache.scripts.map((s) => (s.shelfId === id ? { ...s, shelfId: null } : s));
+        if (wasServer) {
+            snap.serverCache.pendingShelfDeletes = addUnique(snap.serverCache.pendingShelfDeletes, id);
+        }
+        snap.personal.shelves = snap.personal.shelves.filter((sh) => sh.id !== id);
+        snap.personal.scripts = snap.personal.scripts.map((s) => (s.shelfId === id ? { ...s, shelfId: null } : s));
+        await writeStorage(snap);
+        if (wasServer && isServerAuthenticated(auth)) scheduleBackgroundSync();
     }
 };

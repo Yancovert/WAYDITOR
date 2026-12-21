@@ -98,7 +98,7 @@ export function SceneNavigator({
                         setIsOpen(false);
                     }
                 }}
-                className="no-print fixed inset-y-0 left-0 z-50 w-full max-w-xs md:max-w-none md:static flex flex-col min-h-0 md:w-72 h-full bg-[#16171a] border-r border-[#33353a] text-xs select-none shrink-0 shadow-2xl md:shadow-none animate-in slide-in-from-left duration-200"
+                className="no-print fixed inset-y-0 left-0 z-50 w-full max-w-xs md:max-w-none md:static flex flex-col min-h-0 md:w-72 h-full bg-[#16171a] border-r border-[#33353a] text-xs select-none shrink-0 shadow-2xl md:shadow-none pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] md:pt-0 md:pb-0 animate-in slide-in-from-left duration-200"
             >
                 {/* Header */}
                 <div className="shrink-0 flex items-center justify-between px-4 py-3 border-b border-[#33353a] bg-[#16171a]">
@@ -154,8 +154,7 @@ export function SceneNavigator({
                             aria-label="Filter scenes"
                             value={filterQuery}
                             onChange={(e) => setFilterQuery(e.target.value)}
-                            placeholder="Filter scenes..."
-                            className="w-full bg-transparent text-xs placeholder-zinc-400 focus:outline-none focus-visible:outline-solid focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#4c8aec] font-mono"
+                            className="w-full bg-transparent text-xs focus:outline-none focus-visible:outline-solid focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#4c8aec] font-mono"
                         />
                     </div>
                 </div>

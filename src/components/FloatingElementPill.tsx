@@ -78,7 +78,7 @@ export function FloatingElementPill({ editor, onStashSelection, hasSelection }: 
     };
 
     return (
-        <div className="no-print fixed bottom-4 left-6 z-30 flex items-center gap-2 select-none">
+        <div className="no-print hidden md:flex fixed bottom-4 left-6 z-30 items-center gap-2 select-none">
             <div className="relative">
                 <button
                     onClick={() => setMenuOpen(!menuOpen)}

@@ -1,13 +1,13 @@
 "use client";
 
 import React from "react";
-import { AccessGuard } from "@/components/AccessGuard";
+import { AuthProvider } from "@/components/AuthProvider";
 import { ScriptDashboard } from "@/components/ScriptDashboard";
 
 export default function HomePage() {
     return (
-        <AccessGuard>
+        <AuthProvider>
             <ScriptDashboard />
-        </AccessGuard>
+        </AuthProvider>
     );
 }

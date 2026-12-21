@@ -6,6 +6,8 @@ import { useConfirm } from "@/components/Dialog";
 import { announce } from "@/lib/a11y";
 import { ScriptApiClient } from "@/lib/ScriptApiClient";
 
+import { BEATBOARD_PREFIX, LEGACY_BEATBOARD_PREFIX, readMigratedStorage } from "@/lib/ScriptStorage";
+
 export interface BeatCard {
     id: string;
     title: string;
@@ -26,13 +28,14 @@ interface BeatBoardProps {
 }
 
 export function beatBoardStorageKey(scriptId?: string): string {
-    return `stairway_beatboard_${scriptId || "default"}`;
+    return `${BEATBOARD_PREFIX}${scriptId || "default"}`;
 }
 
 export function loadBeatBoard(scriptId?: string): BeatColumn[] {
     if (typeof window === "undefined") return [];
     try {
-        const saved = window.localStorage.getItem(beatBoardStorageKey(scriptId));
+        const legacyKey = `${LEGACY_BEATBOARD_PREFIX}${scriptId || "default"}`;
+        const saved = readMigratedStorage(beatBoardStorageKey(scriptId), legacyKey);
         if (saved) {
             const parsed = JSON.parse(saved);
             return Array.isArray(parsed) ? parsed : [];

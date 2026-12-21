@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef } from "react";
+import type React from "react";
 import Link from "next/link";
 import type { Editor } from "@tiptap/react";
 import {
@@ -48,10 +49,7 @@ interface ScreenplayToolbarProps {
     setIsStashOpen: (val: boolean) => void;
     isHistoryOpen: boolean;
     setIsHistoryOpen: (val: boolean) => void;
-    isAdmin?: boolean;
     isReadOnly?: boolean;
-    user?: any;
-    onOpenInviteModal?: () => void;
     pageTheme?: "dark" | "light";
     onTogglePageTheme?: () => void;
     prefs?: EditorPrefs;
@@ -82,10 +80,7 @@ export function ScreenplayToolbar({
     setIsStashOpen,
     isHistoryOpen,
     setIsHistoryOpen,
-    isAdmin: propIsAdmin,
     isReadOnly = false,
-    user,
-    onOpenInviteModal,
     pageTheme = "dark",
     onTogglePageTheme,
     prefs,
@@ -100,7 +95,6 @@ export function ScreenplayToolbar({
     onExportFountain,
     onImportFile
 }: ScreenplayToolbarProps) {
-    const isAdmin = propIsAdmin ?? (user?.role === "admin" || user?.role === "super_admin");
     const [showExportMenu, setShowExportMenu] = useState(false);
     const [isEditingTitle, setIsEditingTitle] = useState(false);
     const exportButtonRef = useRef<HTMLButtonElement>(null);
@@ -140,7 +134,7 @@ export function ScreenplayToolbar({
 
     if (isFocusMode) {
         return (
-            <div className="no-print fixed top-3 right-5 z-40 opacity-75 hover:opacity-100 focus-within:opacity-100 transition-opacity select-none">
+            <div className="no-print fixed top-[max(0.75rem,env(safe-area-inset-top))] right-4 z-40 opacity-75 hover:opacity-100 focus-within:opacity-100 transition-opacity select-none">
                 <button
                     type="button"
                     onClick={() => setIsFocusMode(false)}
@@ -155,7 +149,7 @@ export function ScreenplayToolbar({
     }
 
     return (
-        <header className="no-print h-[42px] flex items-center justify-between px-2 sm:px-3 bg-[#16171a] border-b border-[#33353a] text-xs text-zinc-300 select-none shrink-0 z-30">
+        <header className="no-print min-h-[44px] pt-[env(safe-area-inset-top)] flex items-center justify-between gap-1 px-2 sm:px-3 bg-[#16171a] border-b border-[#33353a] text-xs text-zinc-300 select-none shrink-0 z-30">
             {/* Left: Back to Dashboard, Outline Toggle & Title */}
             <div className="flex items-center gap-1 sm:gap-2 min-w-0">
                 <Link
@@ -437,7 +431,7 @@ export function ScreenplayToolbar({
                             role="menu"
                             aria-label="Export and import"
                             onClick={(e) => e.stopPropagation()}
-                            className="absolute right-0 top-8 z-40 w-44 bg-[#212326] border border-[#33353a] rounded-xl shadow-2xl p-1 text-xs space-y-0.5 animate-in fade-in"
+                            className="absolute right-0 top-8 z-40 w-44 max-w-[calc(100vw-2rem)] bg-[#212326] border border-[#33353a] rounded-xl shadow-2xl p-1 text-xs space-y-0.5 animate-in fade-in"
                         >
                             <button
                                 type="button"
@@ -483,7 +477,7 @@ export function ScreenplayToolbar({
                             >
                                 Print Screenplay
                             </button>
-                            {isAdmin && (
+                            {!isReadOnly && (
                                 <>
                                     <div role="separator" className="border-t border-[#33353a] my-1" />
                                     {/* real button that opens the hidden file input, so import works from the keyboard */}
@@ -494,13 +488,13 @@ export function ScreenplayToolbar({
                                         className="w-full flex items-center gap-1.5 px-2.5 py-1.5 text-left rounded-lg hover:bg-[#25262a] focus:bg-[#25262a] text-zinc-200"
                                     >
                                         <Upload className="w-3 h-3 text-[#60a5fa]" aria-hidden="true" />
-                                        <span>Import File…</span>
+                                        <span>Import File...</span>
                                     </button>
                                 </>
                             )}
                         </div>
                     )}
-                    {isAdmin && (
+                    {!isReadOnly && (
                         <input
                             ref={importInputRef}
                             type="file"
@@ -518,34 +512,6 @@ export function ScreenplayToolbar({
                         />
                     )}
                 </div>
-
-                {/* Invite Collaborator / Avatar matching Arc Studio */}
-                {onOpenInviteModal && isAdmin && (
-                    <button
-                        type="button"
-                        onClick={onOpenInviteModal}
-                        aria-label="Invite collaborators"
-                        className="relative p-0.5 rounded-full hover:ring-2 hover:ring-[#4c8aec]/50 transition-all ml-1 group cursor-pointer"
-                        title="Invite collaborators to Studio"
-                    >
-                        {user?.avatarUrl ? (
-                            <img src={user.avatarUrl} alt="" className="w-6 h-6 rounded-full object-cover" />
-                        ) : (
-                            <div
-                                aria-hidden="true"
-                                className="w-6 h-6 rounded-full bg-[#27292c] border border-[#3e4044] text-[#60a5fa] flex items-center justify-center font-bold text-[10px] uppercase"
-                            >
-                                {(user?.globalName || user?.username || "PS").slice(0, 2)}
-                            </div>
-                        )}
-                        <span
-                            aria-hidden="true"
-                            className="absolute -bottom-0.5 -right-0.5 w-3 h-3 bg-[#2f6fd6] text-white rounded-full flex items-center justify-center text-[9px] font-bold border border-[#16171a]"
-                        >
-                            +
-                        </span>
-                    </button>
-                )}
             </div>
         </header>
     );

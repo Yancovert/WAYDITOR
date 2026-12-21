@@ -2,7 +2,7 @@
 
 import React from "react";
 
-interface StairwayLoaderProps {
+interface WayditorLoaderProps {
     size?: "sm" | "md" | "lg";
     className?: string;
     label?: string;
@@ -14,7 +14,7 @@ const sizeClasses = {
     lg: "w-12 h-12 border-[3px]"
 } as const;
 
-export function StairwayLoader({ size = "md", className = "", label }: StairwayLoaderProps) {
+export function WayditorLoader({ size = "md", className = "", label }: WayditorLoaderProps) {
     return (
         <div
             className={`flex flex-col items-center justify-center gap-3 select-none ${className}`}

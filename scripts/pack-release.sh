@@ -31,7 +31,7 @@ StartupWMClass=wayditor
 EOF
 tar -C "$TMP/client" -czf "$OUT/wayditor-client-linux-x86_64-v${VERSION}.tar.gz" .
 
-cp "$ROOT/server/index.mjs" "$ROOT/server/package.json" "$ROOT/server/Dockerfile" "$TMP/server/"
+cp "$ROOT/server/"*.mjs "$ROOT/server/package.json" "$ROOT/server/Dockerfile" "$TMP/server/"
 tar -C "$TMP/server" -czf "$OUT/wayditor-server-v${VERSION}.tar.gz" .
 
 (cd "$OUT" && sha256sum wayditor-client-linux-x86_64-v${VERSION}.tar.gz wayditor-server-v${VERSION}.tar.gz > SHA256SUMS.txt)
