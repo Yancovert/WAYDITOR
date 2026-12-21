@@ -1,5 +1,6 @@
 import type {
     AddScreenplayCollaboratorDto,
+    BeatColumnDto,
     CreateScreenplayDto,
     CreateScreenplayShelfDto,
     CreateScreenplayVersionDto,
@@ -14,6 +15,27 @@ import type {
 } from "@/contracts/screenplay";
 
 import { loadSyncConfig, syncHeaders } from "@/lib/sync";
+
+const BEATBOARD_PREFIX = "stairway_beatboard_";
+
+function readLocalBeatBoard(scriptId: string): BeatColumnDto[] | null {
+    if (typeof window === "undefined") return null;
+    try {
+        const raw = window.localStorage.getItem(`${BEATBOARD_PREFIX}${scriptId}`);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        return Array.isArray(parsed) ? (parsed as BeatColumnDto[]) : null;
+    } catch {
+        return null;
+    }
+}
+
+function writeLocalBeatBoard(scriptId: string, board: BeatColumnDto[] | null | undefined): void {
+    if (typeof window === "undefined" || !Array.isArray(board)) return;
+    try {
+        window.localStorage.setItem(`${BEATBOARD_PREFIX}${scriptId}`, JSON.stringify(board));
+    } catch {}
+}
 
 // hard isolation: personal scripts live in a separate device-only store key
 // and never emit sync events or hit remote endpoints
@@ -289,11 +311,26 @@ export const ScriptApiClient = {
         if ((script.scope ?? "local") !== "studio") return;
         const cfg = loadSyncConfig();
         if (!cfg.enabled || !cfg.url) return;
+        const beatBoard = script.beatBoard ?? readLocalBeatBoard(script.id);
         await fetch(`${cfg.url}/api/scripts`, {
             method: "POST",
             headers: syncHeaders(cfg),
-            body: JSON.stringify(script)
+            body: JSON.stringify(beatBoard !== null ? { ...script, beatBoard } : script)
         }).catch(() => undefined);
+    },
+
+    async syncBeatBoardIfSynced(scriptId: string | undefined, columns: BeatColumnDto[]): Promise<void> {
+        if (!scriptId) return;
+        const store = await readStore();
+        const idx = store.scripts.findIndex((s) => s.id === scriptId);
+        if (idx === -1) return;
+        const script = store.scripts[idx]!;
+        if ((script.scope ?? "local") !== "studio") return;
+        const now = new Date().toISOString();
+        const updated: ScreenplayDto = { ...script, beatBoard: columns, updatedAt: now };
+        store.scripts[idx] = updated;
+        await writeStore(store);
+        void this.pushScriptIfSynced(updated);
     },
 
     async syncWithServer(): Promise<number> {
@@ -301,6 +338,28 @@ export const ScriptApiClient = {
         if (!cfg.enabled || !cfg.url) throw new Error("No sync server configured.");
         const store = await readStore();
         const headers = syncHeaders(cfg);
+
+        // sync shelves so folder organization matches on phone and desktop
+        const remoteShelvesRes = await fetch(`${cfg.url}/api/shelves`, { headers });
+        if (remoteShelvesRes.ok) {
+            const remoteShelves = (await remoteShelvesRes.json()) as ScreenplayShelfDto[];
+            const remoteShelfIds = new Set(remoteShelves.map((sh) => sh.id));
+            const localShelfIds = new Set(store.shelves.map((sh) => sh.id));
+            for (const sh of store.shelves) {
+                if (!remoteShelfIds.has(sh.id)) {
+                    await fetch(`${cfg.url}/api/shelves`, {
+                        method: "POST",
+                        headers,
+                        body: JSON.stringify(sh)
+                    }).catch(() => undefined);
+                }
+            }
+            for (const sh of remoteShelves) {
+                if (!localShelfIds.has(sh.id)) {
+                    store.shelves.push(sh);
+                }
+            }
+        }
 
         const remoteRes = await fetch(`${cfg.url}/api/scripts?full=1`, { headers });
         if (!remoteRes.ok) throw new Error(`Sync fetch failed (HTTP ${remoteRes.status}).`);
@@ -313,25 +372,37 @@ export const ScriptApiClient = {
             const local = store.scripts[i]!;
             if ((local.scope ?? "local") !== "studio") continue;
             const remote = remoteMap.get(local.id);
+            const localBoard = readLocalBeatBoard(local.id) ?? local.beatBoard ?? null;
             if (!remote || new Date(local.updatedAt).getTime() >= new Date(remote.updatedAt).getTime()) {
+                const payload = localBoard !== null ? { ...local, beatBoard: localBoard } : local;
                 const pushRes = await fetch(`${cfg.url}/api/scripts`, {
                     method: "POST",
                     headers,
-                    body: JSON.stringify(local)
+                    body: JSON.stringify(payload)
                 });
                 if (!pushRes.ok) throw new Error(`Push failed for "${local.title}" (HTTP ${pushRes.status}).`);
+                if ((!localBoard || localBoard.length === 0) && Array.isArray(remote?.beatBoard) && remote.beatBoard.length > 0) {
+                    writeLocalBeatBoard(local.id, remote.beatBoard);
+                    store.scripts[i] = { ...local, beatBoard: remote.beatBoard };
+                }
                 syncedCount++;
             } else {
                 store.scripts[i] = { ...remote, scope: "studio" };
+                if (Array.isArray(remote.beatBoard)) {
+                    writeLocalBeatBoard(remote.id, remote.beatBoard);
+                }
                 syncedCount++;
             }
             remoteMap.delete(local.id);
         }
 
-        // pull new remote scripts that do not exist locally
+        // pull new remote scripts and their beat boards that do not exist locally
         for (const remote of remoteMap.values()) {
             store.scripts.push({ ...remote, scope: "studio" });
             store.versions[remote.id] = store.versions[remote.id] ?? [];
+            if (Array.isArray(remote.beatBoard)) {
+                writeLocalBeatBoard(remote.id, remote.beatBoard);
+            }
             syncedCount++;
         }
 

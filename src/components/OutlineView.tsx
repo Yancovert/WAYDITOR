@@ -5,6 +5,7 @@ import { Plus, Trash2, ArrowUp, ArrowDown, ChevronDown, ChevronRight, CornerDown
 import { loadBeatBoard, saveBeatBoard, type BeatColumn, type BeatCard } from "./BeatBoard";
 import { useConfirm } from "@/components/Dialog";
 import { announce } from "@/lib/a11y";
+import { ScriptApiClient } from "@/lib/ScriptApiClient";
 
 interface OutlineViewProps {
     scriptId?: string;
@@ -31,6 +32,7 @@ export function OutlineView({ scriptId, onInsertBeatToScript, onJumpToScene, sce
         setActs((prev) => {
             const resolved = typeof newActs === "function" ? newActs(prev) : newActs;
             saveBeatBoard(scriptId, resolved);
+            void ScriptApiClient.syncBeatBoardIfSynced(scriptId, resolved);
             return resolved;
         });
     };
