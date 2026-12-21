@@ -17,7 +17,7 @@ import { ScreenplayTypingEnhancements, ScreenplayItalic } from "@/editor/extensi
 import { extractScriptContext, COMMON_PREFIXES, COMMON_TIMES, COMMON_TRANSITIONS, COMMON_SHOTS } from "@/editor/extensions/suggestions";
 import { exportToFdx, parseFdx } from "@/editor/format/fdx";
 import { exportToFountain, parseFountain } from "@/editor/format/fountain";
-import { downloadPdf } from "@/editor/format/pdf";
+import { downloadPdfWithFonts } from "@/editor/format/pdf";
 
 import { ScreenplayToolbar, type ViewLayoutMode } from "@/components/ScreenplayToolbar";
 import { SceneNavigator, type SceneItem } from "@/components/SceneNavigator";
@@ -41,6 +41,8 @@ import { InviteUserModal } from "@/components/InviteUserModal";
 import { AccessGuard, useStudioAuth, canAccessScript } from "@/components/AccessGuard";
 import { getScriptById, updateScript, getStoredPageTheme, setStoredPageTheme, type PageTheme } from "@/lib/ScriptStorage";
 import { ScriptApiClient, subscribeToScriptEvents } from "@/lib/ScriptApiClient";
+import { NotesDrawer } from "@/components/NotesDrawer";
+import { loadPrefs, savePrefs, getFontCss, DEFAULT_PREFS, type EditorPrefs } from "@/lib/prefs";
 import type { ScreenplayEventDto, ScreenplayVersionDto } from "@/contracts/screenplay";
 
 function toClientVersionSnapshot(dto: ScreenplayVersionDto): VersionSnapshot {
@@ -111,6 +113,9 @@ function ScreenplayEditorContent() {
     const [isNavOpen, setIsNavOpen] = useState(true);
     const [isStashOpen, setIsStashOpen] = useState(false);
     const [isHistoryOpen, setIsHistoryOpen] = useState(false);
+    const [isNotesOpen, setIsNotesOpen] = useState(false);
+    const [prefs, setPrefs] = useState<EditorPrefs>(DEFAULT_PREFS);
+    const scrollRef = useRef<HTMLElement>(null);
     const [insertImageOpen, setInsertImageOpen] = useState(false);
     const [isInviteOpen, setIsInviteOpen] = useState(false);
     const [scriptTitle, setScriptTitle] = useState("Untitled Screenplay");
@@ -120,6 +125,18 @@ function ScreenplayEditorContent() {
         document.title = `${scriptTitle} - WAYDITOR`;
     }, [scriptTitle]);
     const [titlePageData, setTitlePageData] = useState<TitlePageData>(DEFAULT_TITLE_PAGE);
+
+    useEffect(() => {
+        setPrefs(loadPrefs());
+    }, []);
+
+    const handleChangePrefs = useCallback((patch: Partial<EditorPrefs>) => {
+        setPrefs((prev) => {
+            const next = { ...prev, ...patch };
+            savePrefs(next);
+            return next;
+        });
+    }, []);
 
     const handleTogglePageTheme = useCallback(() => {
         setPageTheme((prev) => {
@@ -802,6 +819,27 @@ function ScreenplayEditorContent() {
         editor.setEditable(!isReadOnly);
     }, [editor, isReadOnly]);
 
+    useEffect(() => {
+        if (!editor || !prefs.typewriterScroll) return;
+        const syncScroll = () => {
+            const scroller = scrollRef.current;
+            if (!scroller || !editor.isFocused) return;
+            try {
+                const coords = editor.view.coordsAtPos(editor.state.selection.head);
+                const rect = scroller.getBoundingClientRect();
+                const targetY = rect.top + rect.height * 0.42;
+                const delta = coords.top - targetY;
+                if (Math.abs(delta) > 8) {
+                    scroller.scrollTop += delta;
+                }
+            } catch {}
+        };
+        editor.on("selectionUpdate", syncScroll);
+        return () => {
+            editor.off("selectionUpdate", syncScroll);
+        };
+    }, [editor, prefs.typewriterScroll]);
+
     // move selected text or current paragraph into the stash buffer
     const handleStashCut = useCallback(() => {
         if (isReadOnly || !editor) return;
@@ -1283,6 +1321,22 @@ function ScreenplayEditorContent() {
 
     const handleDrop = useCallback(
         (e: React.DragEvent) => {
+            const droppedFile = e.dataTransfer.files?.[0];
+            if (droppedFile && /\.(fountain|fdx|txt)$/i.test(droppedFile.name) && editor && !isReadOnly) {
+                e.preventDefault();
+                droppedFile.text().then((content) => {
+                    if (!content) return;
+                    if (droppedFile.name.toLowerCase().endsWith(".fdx")) {
+                        editor.commands.setContent(parseFdx(content));
+                        setScriptTitle(droppedFile.name.replace(/\.fdx$/i, ""));
+                    } else {
+                        editor.commands.setContent(parseFountain(content));
+                        setScriptTitle(droppedFile.name.replace(/\.(fountain|txt)$/i, ""));
+                    }
+                    announce(`Imported ${droppedFile.name}`);
+                });
+                return;
+            }
             const data = e.dataTransfer.getData("text/plain");
             if (!data.startsWith("screenplay-node:") || !editor) return;
             e.preventDefault();
@@ -1704,7 +1758,10 @@ function ScreenplayEditorContent() {
 
     const handleExportPdf = () => {
         if (!editor) return;
-        downloadPdf(editor.getJSON(), scriptTitle, titlePageData, { includeTitlePage: true });
+        void downloadPdfWithFonts(editor.getJSON(), scriptTitle, titlePageData, {
+            includeTitlePage: true,
+            paperSize: prefs.paperSize
+        });
     };
 
     const handleExportFdx = () => {
@@ -1825,6 +1882,10 @@ function ScreenplayEditorContent() {
                 onOpenInviteModal={() => setIsInviteOpen(true)}
                 pageTheme={pageTheme}
                 onTogglePageTheme={handleTogglePageTheme}
+                prefs={prefs}
+                onChangePrefs={handleChangePrefs}
+                isNotesOpen={isNotesOpen}
+                onToggleNotes={() => setIsNotesOpen((v) => !v)}
                 onOpenCommandPalette={() => setCommandPaletteOpen(true)}
                 onOpenFindReplace={() => setFindReplaceOpen(true)}
                 onInsertImageModal={() => setInsertImageOpen(true)}
@@ -1987,6 +2048,7 @@ function ScreenplayEditorContent() {
                                 ) : (
                                     <div
                                         className={`screenplay-continuous-mode relative ${pageTheme === "light" ? "screenplay-page-light" : ""}`}
+                                        style={{ "--courier-font": getFontCss(prefs.scriptFont) } as React.CSSProperties}
                                         onMouseMove={handleEditorMouseMove}
                                         onDragOver={handleDragOver}
                                         onDrop={handleDrop}
@@ -2126,8 +2188,13 @@ function ScreenplayEditorContent() {
                     /* Script Full Mode */
                     <div className="flex-1 min-w-0 min-h-0 flex flex-col relative overflow-hidden bg-[#1a1c1f]">
                         <main
+                            ref={scrollRef}
                             id="main"
                             tabIndex={-1}
+                            onDragOver={(e) => {
+                                if (e.dataTransfer.types.includes("Files")) e.preventDefault();
+                            }}
+                            onDrop={handleDrop}
                             onContextMenu={(e) => {
                                 // allow native context menu inside editor so spellcheck, extensions, and Grammarly show suggestions
                                 const isInsideEditor = (e.target as HTMLElement)?.closest(".ProseMirror");
@@ -2159,7 +2226,17 @@ function ScreenplayEditorContent() {
                             )}
 
                             {isPageView ? (
-                                <div className="flex flex-col items-center min-w-fit pt-8 pb-[65vh] px-4 space-y-8 select-text">
+                                <div
+                                    className={`screenplay-zoom-wrap flex flex-col items-center min-w-fit pt-8 pb-[65vh] px-4 space-y-8 select-text ${
+                                        prefs.paperSize === "a4" ? "paper-a4" : ""
+                                    }`}
+                                    style={
+                                        {
+                                            "--courier-font": getFontCss(prefs.scriptFont),
+                                            "--editor-zoom": String(prefs.zoom)
+                                        } as React.CSSProperties
+                                    }
+                                >
                                     <div className={`screenplay-page-sheet ${pageTheme === "light" ? "screenplay-page-light" : ""}`}>
                                         <TitlePage
                                             data={titlePageData}
@@ -2249,6 +2326,7 @@ function ScreenplayEditorContent() {
                             ) : (
                                 <div
                                     className={`screenplay-continuous-mode relative ${pageTheme === "light" ? "screenplay-page-light" : ""}`}
+                                    style={{ "--courier-font": getFontCss(prefs.scriptFont) } as React.CSSProperties}
                                     onMouseMove={handleEditorMouseMove}
                                     onDragOver={handleDragOver}
                                     onDrop={handleDrop}
@@ -2393,6 +2471,10 @@ function ScreenplayEditorContent() {
                 />
 
                 {/* Right Drawers */}
+                {!isFocusMode && (
+                    <NotesDrawer scriptId={scriptId} isOpen={isNotesOpen} onClose={() => setIsNotesOpen(false)} />
+                )}
+
                 {!isFocusMode && (
                     <VersionHistoryDrawer
                         versions={versions}

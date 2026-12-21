@@ -49,6 +49,8 @@ export interface CreateScreenplayVersionDto {
     sceneCount?: number;
 }
 
+export type ScreenplayScope = "local" | "studio";
+
 export interface ScreenplaySummaryDto {
     id: string;
     ownerId: string;
@@ -56,6 +58,7 @@ export interface ScreenplaySummaryDto {
     title: string;
     shelfId: string | null;
     category: string | null;
+    scope?: ScreenplayScope;
     wordCount: number;
     sceneCount: number;
     userRole?: "owner" | "editor" | "viewer";
@@ -72,6 +75,7 @@ export interface ScreenplayDto {
     titlePage: Record<string, any> | null;
     shelfId: string | null;
     category: string | null;
+    scope?: ScreenplayScope;
     wordCount: number;
     sceneCount: number;
     userRole?: "owner" | "editor" | "viewer";
@@ -86,6 +90,7 @@ export interface CreateScreenplayDto {
     titlePage?: Record<string, any> | null;
     shelfId?: string | null;
     category?: string | null;
+    scope?: ScreenplayScope;
     wordCount?: number;
     sceneCount?: number;
 }
@@ -96,6 +101,7 @@ export interface UpdateScreenplayDto {
     titlePage?: Record<string, any> | null;
     shelfId?: string | null;
     category?: string | null;
+    scope?: ScreenplayScope;
     wordCount?: number;
     sceneCount?: number;
 }

@@ -1,3 +1,5 @@
+export type ScriptScope = "local" | "studio";
+
 export interface Shelf {
     id: string;
     name: string;
@@ -9,6 +11,7 @@ export interface TitlePageData {
     author: string;
     writtenBy?: string;
     basedOn?: string;
+    epigraph?: string;
     contact?: string;
     draftInfo?: string;
 }
@@ -25,5 +28,6 @@ export interface ScriptDocument {
     sceneCount?: number;
     shelfId?: string | null;
     order?: number;
+    scope?: ScriptScope;
     category?: "mine" | "shared" | "archived";
 }

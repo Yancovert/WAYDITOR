@@ -23,10 +23,13 @@ import {
     Sun,
     Moon,
     Check,
-    Loader2
+    Loader2,
+    BookOpen
 } from "lucide-react";
 import { useMenuKeyboard } from "@/hooks/useMenuKeyboard";
 import { announce } from "@/lib/a11y";
+import { FormatMenu } from "@/components/FormatMenu";
+import type { EditorPrefs } from "@/lib/prefs";
 
 export type ViewLayoutMode = "script" | "split" | "beatboard" | "outline";
 
@@ -51,6 +54,10 @@ interface ScreenplayToolbarProps {
     onOpenInviteModal?: () => void;
     pageTheme?: "dark" | "light";
     onTogglePageTheme?: () => void;
+    prefs?: EditorPrefs;
+    onChangePrefs?: (next: Partial<EditorPrefs>) => void;
+    isNotesOpen?: boolean;
+    onToggleNotes?: () => void;
     onOpenCommandPalette: () => void;
     onOpenFindReplace: () => void;
     onInsertImageModal: () => void;
@@ -81,6 +88,10 @@ export function ScreenplayToolbar({
     onOpenInviteModal,
     pageTheme = "dark",
     onTogglePageTheme,
+    prefs,
+    onChangePrefs,
+    isNotesOpen = false,
+    onToggleNotes,
     onOpenCommandPalette,
     onOpenFindReplace,
     onInsertImageModal,
@@ -357,6 +368,25 @@ export function ScreenplayToolbar({
                 >
                     <Maximize2 className="w-3.5 h-3.5" aria-hidden="true" />
                 </button>
+
+                {/* Toggleable Reference Notes / Beatmap Drawer */}
+                {onToggleNotes && (
+                    <button
+                        type="button"
+                        onClick={onToggleNotes}
+                        aria-label="Reference notes and beatmap"
+                        aria-pressed={isNotesOpen}
+                        title="Beatmap / Notes Drawer"
+                        className={`p-1.5 rounded-lg transition-colors ${
+                            isNotesOpen ? "text-[#60a5fa] bg-[#27292c]" : "text-zinc-400 hover:text-zinc-100 hover:bg-[#25262a]"
+                        }`}
+                    >
+                        <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
+                )}
+
+                {/* Formatting & Ergonomics (Offline Font, Paper Size, Zoom, Typewriter Scroll) */}
+                {prefs && onChangePrefs && <FormatMenu prefs={prefs} onChange={onChangePrefs} />}
 
                 {/* Page Theme Toggle (Light / Dark Pages) */}
                 {onTogglePageTheme && (

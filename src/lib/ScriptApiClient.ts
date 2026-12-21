@@ -6,13 +6,17 @@ import type {
     ScreenplayCollaboratorDto,
     ScreenplayDto,
     ScreenplayEventDto,
+    ScreenplayScope,
     ScreenplayShelfDto,
     ScreenplaySummaryDto,
     ScreenplayVersionDto,
     UpdateScreenplayDto
 } from "@/contracts/screenplay";
 
+// hard isolation: personal scripts live in a separate device-only store key
+// and never emit sync events or hit remote endpoints when ported to stairway
 const STORE_KEY = "wayditor_store_v1";
+const PERSONAL_KEY = "wayditor_personal_store_v1";
 const LOCAL_USER = { id: "local-writer", username: "Lemniscate55", avatarUrl: null };
 
 interface LocalStore {
@@ -44,7 +48,9 @@ async function tauriInvoke<T>(cmd: string, args?: Record<string, unknown>): Prom
 let memoryStore: LocalStore | null = null;
 const eventListeners = new Map<string, Set<(event: ScreenplayEventDto) => void>>();
 
-function emitEvent(event: ScreenplayEventDto) {
+function emitEvent(event: ScreenplayEventDto, scope: ScreenplayScope = "local") {
+    // never broadcast personal scripts over collaboration/sync channels
+    if (scope === "local") return;
     const listeners = eventListeners.get(event.scriptId);
     if (!listeners) return;
     for (const listener of listeners) {
@@ -60,23 +66,40 @@ async function readStore(): Promise<LocalStore> {
             if (raw) {
                 const parsed = JSON.parse(raw) as Partial<LocalStore>;
                 memoryStore = {
-                    scripts: Array.isArray(parsed.scripts) ? parsed.scripts : [],
+                    scripts: Array.isArray(parsed.scripts)
+                        ? parsed.scripts.map((s) => ({ ...s, scope: s.scope ?? "local" }))
+                        : [],
                     versions: parsed.versions && typeof parsed.versions === "object" ? parsed.versions : {},
                     shelves: Array.isArray(parsed.shelves) ? parsed.shelves : []
                 };
                 return memoryStore;
             }
         } else if (typeof window !== "undefined") {
-            const raw = window.localStorage.getItem(STORE_KEY);
-            if (raw) {
-                const parsed = JSON.parse(raw) as Partial<LocalStore>;
-                memoryStore = {
-                    scripts: Array.isArray(parsed.scripts) ? parsed.scripts : [],
-                    versions: parsed.versions && typeof parsed.versions === "object" ? parsed.versions : {},
-                    shelves: Array.isArray(parsed.shelves) ? parsed.shelves : []
-                };
-                return memoryStore;
-            }
+            const studioRaw = window.localStorage.getItem(STORE_KEY);
+            const personalRaw = window.localStorage.getItem(PERSONAL_KEY);
+            const studioParsed = studioRaw ? (JSON.parse(studioRaw) as Partial<LocalStore>) : {};
+            const personalParsed = personalRaw ? (JSON.parse(personalRaw) as Partial<LocalStore>) : {};
+            const mergedScripts: ScreenplayDto[] = [
+                ...(Array.isArray(studioParsed.scripts)
+                    ? studioParsed.scripts.map((s) => ({ ...s, scope: s.scope ?? ("studio" as const) }))
+                    : []),
+                ...(Array.isArray(personalParsed.scripts)
+                    ? personalParsed.scripts.map((s) => ({ ...s, scope: "local" as const }))
+                    : [])
+            ];
+            memoryStore = {
+                scripts: mergedScripts,
+                versions: {
+                    ...(studioParsed.versions && typeof studioParsed.versions === "object" ? studioParsed.versions : {}),
+                    ...(personalParsed.versions && typeof personalParsed.versions === "object" ? personalParsed.versions : {})
+                },
+                shelves: Array.isArray(studioParsed.shelves)
+                    ? studioParsed.shelves
+                    : Array.isArray(personalParsed.shelves)
+                      ? personalParsed.shelves
+                      : []
+            };
+            return memoryStore;
         }
     } catch {
         // fall through to clean empty store if local file was corrupted
@@ -87,13 +110,24 @@ async function readStore(): Promise<LocalStore> {
 
 async function writeStore(store: LocalStore): Promise<void> {
     memoryStore = store;
-    const serialized = JSON.stringify(store);
     if (hasTauri()) {
-        await tauriInvoke("wayditor_save_store", { payload: serialized });
+        await tauriInvoke("wayditor_save_store", { payload: JSON.stringify(store) });
         return;
     }
     if (typeof window !== "undefined") {
-        window.localStorage.setItem(STORE_KEY, serialized);
+        const personalIds = new Set(store.scripts.filter((s) => (s.scope ?? "local") === "local").map((s) => s.id));
+        const personalStore: LocalStore = {
+            scripts: store.scripts.filter((s) => personalIds.has(s.id)),
+            versions: Object.fromEntries(Object.entries(store.versions).filter(([id]) => personalIds.has(id))),
+            shelves: store.shelves
+        };
+        const studioStore: LocalStore = {
+            scripts: store.scripts.filter((s) => !personalIds.has(s.id)),
+            versions: Object.fromEntries(Object.entries(store.versions).filter(([id]) => !personalIds.has(id))),
+            shelves: store.shelves
+        };
+        window.localStorage.setItem(PERSONAL_KEY, JSON.stringify(personalStore));
+        window.localStorage.setItem(STORE_KEY, JSON.stringify(studioStore));
     }
 }
 
@@ -105,6 +139,7 @@ function toSummary(s: ScreenplayDto): ScreenplaySummaryDto {
         title: s.title,
         shelfId: s.shelfId,
         category: s.category,
+        scope: s.scope ?? "local",
         wordCount: s.wordCount,
         sceneCount: s.sceneCount,
         userRole: s.userRole ?? "owner",
@@ -120,10 +155,7 @@ function defaultContent(): Record<string, any> {
     };
 }
 
-export function subscribeToScriptEvents(
-    scriptId: string,
-    onEvent: (event: ScreenplayEventDto) => void
-): () => void {
+export function subscribeToScriptEvents(scriptId: string, onEvent: (event: ScreenplayEventDto) => void): () => void {
     let listeners = eventListeners.get(scriptId);
     if (!listeners) {
         listeners = new Set();
@@ -156,6 +188,7 @@ export const ScriptApiClient = {
     async createScript(input: CreateScreenplayDto): Promise<ScreenplayDto> {
         const store = await readStore();
         const now = new Date().toISOString();
+        const scope: ScreenplayScope = input.scope ?? "local";
         const created: ScreenplayDto = {
             id: makeId(),
             ownerId: LOCAL_USER.id,
@@ -165,6 +198,7 @@ export const ScriptApiClient = {
             titlePage: input.titlePage ?? null,
             shelfId: input.shelfId ?? null,
             category: input.category ?? null,
+            scope,
             wordCount: input.wordCount ?? 0,
             sceneCount: input.sceneCount ?? 1,
             userRole: "owner",
@@ -184,6 +218,7 @@ export const ScriptApiClient = {
         if (idx === -1) throw new Error(`Script not found: ${id}`);
         const prev = store.scripts[idx]!;
         const now = new Date().toISOString();
+        const nextScope: ScreenplayScope = input.scope ?? prev.scope ?? "local";
         const updated: ScreenplayDto = {
             ...prev,
             title: input.title !== undefined ? input.title.trim() || prev.title : prev.title,
@@ -191,21 +226,25 @@ export const ScriptApiClient = {
             titlePage: input.titlePage !== undefined ? input.titlePage : prev.titlePage,
             shelfId: input.shelfId !== undefined ? input.shelfId : prev.shelfId,
             category: input.category !== undefined ? input.category : prev.category,
+            scope: nextScope,
             wordCount: input.wordCount !== undefined ? input.wordCount : prev.wordCount,
             sceneCount: input.sceneCount !== undefined ? input.sceneCount : prev.sceneCount,
             updatedAt: now
         };
         store.scripts[idx] = updated;
         await writeStore(store);
-        emitEvent({
-            type: "script.updated",
-            scriptId: id,
-            userId: LOCAL_USER.id,
-            updatedAt: now,
-            title: updated.title,
-            wordCount: updated.wordCount,
-            sceneCount: updated.sceneCount
-        });
+        emitEvent(
+            {
+                type: "script.updated",
+                scriptId: id,
+                userId: LOCAL_USER.id,
+                updatedAt: now,
+                title: updated.title,
+                wordCount: updated.wordCount,
+                sceneCount: updated.sceneCount
+            },
+            nextScope
+        );
         return structuredClone(updated);
     },
 
@@ -216,7 +255,7 @@ export const ScriptApiClient = {
         await writeStore(store);
     },
 
-    async duplicateScript(id: string): Promise<ScreenplayDto> {
+    async duplicateScript(id: string, targetScope?: ScreenplayScope): Promise<ScreenplayDto> {
         const store = await readStore();
         const source = store.scripts.find((s) => s.id === id);
         if (!source) throw new Error(`Script not found: ${id}`);
@@ -226,9 +265,20 @@ export const ScriptApiClient = {
             titlePage: source.titlePage ? structuredClone(source.titlePage) : null,
             shelfId: source.shelfId,
             category: source.category,
+            scope: targetScope ?? source.scope ?? "local",
             wordCount: source.wordCount,
             sceneCount: source.sceneCount
         });
+    },
+
+    // explicit one-way copy into local-only personal storage
+    async saveLocalCopy(id: string): Promise<ScreenplayDto> {
+        return this.duplicateScript(id, "local");
+    },
+
+    // explicit one-way promotion hook; when ported to stairway this uploads to the api
+    async moveScriptToStudio(id: string): Promise<ScreenplayDto> {
+        return this.updateScript(id, { scope: "studio" });
     },
 
     async listVersions(scriptId: string): Promise<ScreenplayVersionDto[]> {
@@ -238,6 +288,7 @@ export const ScriptApiClient = {
 
     async createVersion(scriptId: string, input: CreateScreenplayVersionDto): Promise<ScreenplayVersionDto> {
         const store = await readStore();
+        const script = store.scripts.find((s) => s.id === scriptId);
         const now = new Date().toISOString();
         const version: ScreenplayVersionDto = {
             id: makeId(),
@@ -254,14 +305,17 @@ export const ScriptApiClient = {
         list.unshift(version);
         store.versions[scriptId] = list;
         await writeStore(store);
-        emitEvent({
-            type: "script.version_created",
-            scriptId,
-            versionId: version.id,
-            name: version.name,
-            userId: LOCAL_USER.id,
-            occurredAt: now
-        });
+        emitEvent(
+            {
+                type: "script.version_created",
+                scriptId,
+                versionId: version.id,
+                name: version.name,
+                userId: LOCAL_USER.id,
+                occurredAt: now
+            },
+            script?.scope ?? "local"
+        );
         return structuredClone(version);
     },
 
@@ -302,7 +356,6 @@ export const ScriptApiClient = {
         await writeStore(store);
     },
 
-    // kept as no-op signatures so editor/dashboard stay drop-in portable to stairway
     async addCollaborator(scriptId: string, input: AddScreenplayCollaboratorDto): Promise<ScreenplayCollaboratorDto> {
         return {
             id: makeId(),

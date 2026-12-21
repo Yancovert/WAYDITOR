@@ -30,8 +30,11 @@ import {
     ArrowLeft,
     ArrowUp,
     ArrowDown,
+    Lock,
     type LucideIcon
 } from "lucide-react";
+import { parseFdx } from "@/editor/format/fdx";
+import { parseFountain } from "@/editor/format/fountain";
 import { Dialog, useConfirm } from "@/components/Dialog";
 import { useMenuKeyboard } from "@/hooks/useMenuKeyboard";
 import { announce } from "@/lib/a11y";
@@ -94,6 +97,7 @@ export function ScriptDashboard() {
     // dialog & menu states
     const [isCreateOpen, setIsCreateOpen] = useState(false);
     const [newTitle, setNewTitle] = useState("");
+    const [newScope, setNewScope] = useState<"local" | "studio">("local");
     const [targetShelfIdForCreate, setTargetShelfIdForCreate] = useState<string>("");
 
     // shelf management dialogs
@@ -145,6 +149,7 @@ export function ScriptDashboard() {
                     author: s.owner?.username || "",
                     lastModified: new Date(s.updatedAt).getTime(),
                     shelfId: s.shelfId,
+                    scope: s.scope ?? "local",
                     category: (s.userRole === "owner" ? "mine" : "shared") as "mine" | "shared",
                     wordCount: s.wordCount,
                     sceneCount: s.sceneCount
@@ -242,19 +247,40 @@ export function ScriptDashboard() {
         try {
             const created = await ScriptApiClient.createScript({
                 title,
-                shelfId: targetShelf
+                shelfId: targetShelf,
+                scope: newScope
             });
             setIsCreateOpen(false);
             setNewTitle("");
+            setNewScope("local");
             setTargetShelfIdForCreate("");
             handleOpenScript(created.id);
         } catch {
             const created = createNewScript(title, targetShelf);
             setIsCreateOpen(false);
             setNewTitle("");
+            setNewScope("local");
             setTargetShelfIdForCreate("");
             handleOpenScript(created.id);
         }
+    };
+
+    const handleDashboardFileDrop = async (e: React.DragEvent) => {
+        const file = e.dataTransfer.files?.[0];
+        if (!file || !/\.(fountain|fdx|txt)$/i.test(file.name)) return;
+        e.preventDefault();
+        const raw = await file.text();
+        if (!raw) return;
+        const isFdx = file.name.toLowerCase().endsWith(".fdx");
+        const content = isFdx ? parseFdx(raw) : parseFountain(raw);
+        const title = file.name.replace(/\.(fountain|fdx|txt)$/i, "") || "Imported Script";
+        const created = await ScriptApiClient.createScript({
+            title,
+            content,
+            scope: "local"
+        });
+        announce(`Imported ${title} as personal script`);
+        handleOpenScript(created.id);
     };
 
     const openCreateForShelf = (shelfId: string) => {
@@ -555,16 +581,17 @@ export function ScriptDashboard() {
         return counts;
     }, [scripts, shelves]);
 
-    // filter scripts by search query
+    // filter scripts by search query and personal/device-only tab
     const searchFilteredScripts = useMemo(() => {
-        if (!searchQuery.trim()) return scripts;
+        const scoped = activeFilterId === "personal" ? scripts.filter((s) => (s.scope ?? "local") === "local") : scripts;
+        if (!searchQuery.trim()) return scoped;
         const q = searchQuery.toLowerCase();
-        return scripts.filter((s) => s.title.toLowerCase().includes(q) || (s.logline && s.logline.toLowerCase().includes(q)));
-    }, [scripts, searchQuery]);
+        return scoped.filter((s) => s.title.toLowerCase().includes(q) || (s.logline && s.logline.toLowerCase().includes(q)));
+    }, [scripts, searchQuery, activeFilterId]);
 
     // active shelves to display: either all shelves, or single selected shelf
     const displayShelves = useMemo(() => {
-        if (activeFilterId === "all") return shelves;
+        if (activeFilterId === "all" || activeFilterId === "personal") return shelves;
         return shelves.filter((s) => s.id === activeFilterId);
     }, [shelves, activeFilterId]);
 
@@ -677,6 +704,38 @@ export function ScriptDashboard() {
                     <DashboardMenuItem icon={Copy} onSelect={() => void handleDuplicateScript(script.id)}>
                         Duplicate
                     </DashboardMenuItem>
+                    {(script.scope ?? "local") === "studio" ? (
+                        <DashboardMenuItem
+                            icon={Lock}
+                            onSelect={() => {
+                                void ScriptApiClient.saveLocalCopy(script.id).then(() => {
+                                    announce("Saved local personal copy");
+                                    return refreshData();
+                                });
+                            }}
+                        >
+                            Save Local Copy
+                        </DashboardMenuItem>
+                    ) : (
+                        <DashboardMenuItem
+                            icon={ArrowUpRight}
+                            onSelect={() => {
+                                void confirm({
+                                    title: "Move to Studio?",
+                                    message: "This marks the script ready to sync with a Studio server once connected. Personal-only privacy stops applying.",
+                                    confirmLabel: "Move to Studio"
+                                }).then((ok) => {
+                                    if (!ok) return;
+                                    void ScriptApiClient.moveScriptToStudio(script.id).then(() => {
+                                        announce("Moved script to Studio scope");
+                                        return refreshData();
+                                    });
+                                });
+                            }}
+                        >
+                            Move to Studio
+                        </DashboardMenuItem>
+                    )}
                 </>
             )}
             <div role="separator" className="border-t border-[#33353a] my-1" />
@@ -785,7 +844,13 @@ export function ScriptDashboard() {
     };
 
     return (
-        <div className="script-dashboard flex flex-col h-screen bg-[#1a1c1f] text-zinc-200 select-none overflow-hidden font-sans text-sm">
+        <div
+            onDragOver={(e) => {
+                if (e.dataTransfer.types.includes("Files")) e.preventDefault();
+            }}
+            onDrop={(e) => void handleDashboardFileDrop(e)}
+            className="script-dashboard flex flex-col h-screen bg-[#1a1c1f] text-zinc-200 select-none overflow-hidden font-sans text-sm"
+        >
             {/* Top Application Header */}
             <header className="h-[48px] px-4 bg-[#16171a] border-b border-[#33353a] flex items-center justify-between text-sm text-zinc-300 shrink-0 z-30">
                 <div className="flex items-center gap-3.5">
@@ -809,18 +874,15 @@ export function ScriptDashboard() {
 
                     <div className="flex items-center gap-2">
                         <span className="w-2 h-2 rounded-full bg-[#2f6fd6]" />
-                        <span className="font-semibold text-zinc-100 tracking-wide text-sm">Studio</span>
+                        <span className="font-semibold text-zinc-100 tracking-wide text-sm">WAYDITOR</span>
                     </div>
 
                     <div className="h-4 w-px bg-[#33353a]" />
 
-                    <a
-                        href="/studio"
-                        className="flex items-center gap-1.5 px-2 py-1 text-xs text-zinc-400 hover:text-white hover:bg-[#27292c] rounded-lg transition-colors"
-                    >
-                        <ArrowLeft className="w-3.5 h-3.5" />
-                        <span>Platform</span>
-                    </a>
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#25262a] border border-[#33353a] text-[10px] font-mono uppercase tracking-wider text-zinc-400">
+                        <Lock className="w-2.5 h-2.5 text-[#60a5fa]" />
+                        Offline
+                    </span>
                 </div>
 
                 <div className="flex items-center gap-2.5">
@@ -1004,6 +1066,28 @@ export function ScriptDashboard() {
                                         />
                                         <span>Dashboard</span>
                                     </div>
+                                </button>
+
+                                <button
+                                    type="button"
+                                    aria-current={activeFilterId === "personal" ? "page" : undefined}
+                                    onClick={() => setActiveFilterId("personal")}
+                                    title="Stored only on this device - never synced"
+                                    className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
+                                        activeFilterId === "personal"
+                                            ? "bg-[#27292c] text-[#60a5fa]"
+                                            : "text-zinc-400 hover:text-zinc-200 hover:bg-[#27292c]"
+                                    }`}
+                                >
+                                    <div className="flex items-center gap-2.5">
+                                        <Lock
+                                            className={`w-4 h-4 ${activeFilterId === "personal" ? "text-[#60a5fa]" : "text-zinc-400"}`}
+                                        />
+                                        <span>Personal</span>
+                                    </div>
+                                    <span className="text-[10px] font-mono text-zinc-500">
+                                        {scripts.filter((s) => (s.scope ?? "local") === "local").length}
+                                    </span>
                                 </button>
 
                                 <div
@@ -1604,6 +1688,36 @@ export function ScriptDashboard() {
                                 </option>
                             ))}
                         </select>
+                    </div>
+
+                    <div>
+                        <div className="block text-xs font-semibold text-zinc-400 uppercase mb-1.5">Sync Scope</div>
+                        <div className="grid grid-cols-2 gap-1.5 bg-[#16171a] p-1 rounded-lg border border-[#33353a]">
+                            <button
+                                type="button"
+                                onClick={() => setNewScope("local")}
+                                className={`flex items-center justify-center gap-1.5 py-2 rounded-md text-xs font-medium transition-colors ${
+                                    newScope === "local" ? "bg-[#27292c] text-[#60a5fa]" : "text-zinc-400 hover:text-zinc-200"
+                                }`}
+                            >
+                                <Lock className="w-3 h-3" />
+                                Personal (Local only)
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setNewScope("studio")}
+                                className={`flex items-center justify-center gap-1.5 py-2 rounded-md text-xs font-medium transition-colors ${
+                                    newScope === "studio" ? "bg-[#27292c] text-zinc-100" : "text-zinc-400 hover:text-zinc-200"
+                                }`}
+                            >
+                                Studio (Sync ready)
+                            </button>
+                        </div>
+                        <p className="text-[11px] text-zinc-500 mt-1">
+                            {newScope === "local"
+                                ? "Kept strictly on this device - never sent to any server."
+                                : "Marked ready for future cloud or Project Stairway sync."}
+                        </p>
                     </div>
 
                     <div className="flex items-center justify-end gap-3 pt-3 border-t border-[#33353a]">
