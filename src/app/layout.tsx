@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import "@fontsource/inter/400.css";
 import "@fontsource/inter/500.css";
 import "@fontsource/inter/600.css";
@@ -19,10 +19,17 @@ import "./globals.css";
 
 export const metadata: Metadata = {
     title: { default: "WAYDITOR", template: "%s - WAYDITOR" },
-    description: "Offline-first screenplay editor.",
+    description: "Offline-first screenplay editor with optional multi-user sync server.",
     icons: {
         icon: "/icon.svg"
     }
+};
+
+export const viewport: Viewport = {
+    width: "device-width",
+    initialScale: 1,
+    viewportFit: "cover",
+    interactiveWidget: "resizes-content"
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
@@ -30,7 +37,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <html lang="en" className="dark" suppressHydrationWarning>
             <body
                 suppressHydrationWarning
-                className="antialiased min-h-screen bg-[#1a1c1f] text-zinc-100 selection:bg-[#4c8aec]/30 selection:text-white"
+                className="antialiased min-h-dvh bg-[#1a1c1f] text-zinc-100 selection:bg-[#4c8aec]/30 selection:text-white"
             >
                 <a
                     href="#main"

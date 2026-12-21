@@ -1,4 +1,4 @@
-export type ScriptScope = "local" | "studio";
+export type ScriptScope = "local" | "server";
 
 export interface Shelf {
     id: string;

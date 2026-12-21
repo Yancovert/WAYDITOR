@@ -2,294 +2,427 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+import { createServerHandler, HttpError, MAX_BODY_BYTES } from "./shared.mjs";
 
 const PORT = Number(process.env.PORT || process.env.WAYDITOR_PORT || 8787);
 const HOST = process.env.HOST || "0.0.0.0";
-const TOKEN = (process.env.WAYDITOR_TOKEN || "").trim();
 const DATA_DIR = path.resolve(process.env.WAYDITOR_DATA_DIR || "./data");
 const STORE_PATH = path.join(DATA_DIR, "store.json");
-const MAX_BODY_BYTES = 16 * 1024 * 1024;
 
-function ensureDir() {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
+function emptyStore() {
+    return { users: [], sessions: [], scripts: [], versions: {}, shelves: [] };
 }
 
-function loadStore() {
-    ensureDir();
-    if (!fs.existsSync(STORE_PATH)) {
-        return { scripts: [], versions: {}, shelves: [] };
-    }
+function loadStore(storePath = STORE_PATH) {
+    const dir = path.dirname(storePath);
+    fs.mkdirSync(dir, { recursive: true });
+    if (!fs.existsSync(storePath)) return emptyStore();
     try {
-        const parsed = JSON.parse(fs.readFileSync(STORE_PATH, "utf8"));
+        const parsed = JSON.parse(fs.readFileSync(storePath, "utf8"));
         return {
+            users: Array.isArray(parsed.users) ? parsed.users : [],
+            sessions: Array.isArray(parsed.sessions) ? parsed.sessions : [],
             scripts: Array.isArray(parsed.scripts) ? parsed.scripts : [],
             versions: parsed.versions && typeof parsed.versions === "object" ? parsed.versions : {},
             shelves: Array.isArray(parsed.shelves) ? parsed.shelves : []
         };
     } catch {
-        return { scripts: [], versions: {}, shelves: [] };
+        return emptyStore();
     }
 }
 
-function saveStore(store) {
-    ensureDir();
-    const tmp = `${STORE_PATH}.tmp`;
-    const bak = `${STORE_PATH}.bak`;
+function saveStore(store, storePath = STORE_PATH) {
+    const dir = path.dirname(storePath);
+    fs.mkdirSync(dir, { recursive: true });
+    const tmp = `${storePath}.tmp`;
+    const bak = `${storePath}.bak`;
     fs.writeFileSync(tmp, JSON.stringify(store));
-    if (fs.existsSync(STORE_PATH)) fs.copyFileSync(STORE_PATH, bak);
-    fs.renameSync(tmp, STORE_PATH);
-}
-
-function sendJson(res, status, data) {
-    const body = JSON.stringify(data);
-    res.writeHead(status, {
-        "Content-Type": "application/json",
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Headers": "Content-Type, Authorization",
-        "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS"
-    });
-    res.end(body);
-}
-
-function readJson(req) {
-    return new Promise((resolve, reject) => {
-        let size = 0;
-        const chunks = [];
-        req.on("data", (chunk) => {
-            size += chunk.length;
-            if (size > MAX_BODY_BYTES) {
-                reject(new Error("payload too large"));
-                req.destroy();
-                return;
-            }
-            chunks.push(chunk);
-        });
-        req.on("end", () => {
-            if (chunks.length === 0) return resolve({});
-            try {
-                resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
-            } catch {
-                reject(new Error("invalid json"));
-            }
-        });
-        req.on("error", reject);
-    });
-}
-
-function isAuthed(req) {
-    if (!TOKEN) return true;
-    const header = req.headers.authorization || "";
-    const match = header.match(/^Bearer\s+(.+)$/i);
-    if (!match) return false;
-    const got = Buffer.from(match[1].trim());
-    const expected = Buffer.from(TOKEN);
-    if (got.length !== expected.length) return false;
-    return crypto.timingSafeEqual(got, expected);
+    if (fs.existsSync(storePath)) fs.copyFileSync(storePath, bak);
+    fs.renameSync(tmp, storePath);
 }
 
 function toSummary(s) {
     return {
         id: s.id,
-        ownerId: s.ownerId || "sync-user",
-        owner: s.owner || { id: "sync-user", username: "Writer", avatarUrl: null },
+        ownerId: s.ownerId,
+        owner: s.owner || { id: s.ownerId, username: "Writer", avatarUrl: null },
         title: s.title,
         shelfId: s.shelfId ?? null,
         category: s.category ?? null,
-        scope: "studio",
+        scope: "server",
         wordCount: s.wordCount || 0,
         sceneCount: s.sceneCount || 0,
-        userRole: "owner",
         createdAt: s.createdAt,
         updatedAt: s.updatedAt
     };
 }
 
-const server = http.createServer(async (req, res) => {
-    if (req.method === "OPTIONS") {
-        res.writeHead(204, {
-            "Access-Control-Allow-Origin": "*",
-            "Access-Control-Allow-Headers": "Content-Type, Authorization",
-            "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS"
-        });
-        res.end();
-        return;
-    }
+export function createJsonAdapter(storePath = STORE_PATH) {
+    const read = () => loadStore(storePath);
+    const write = (st) => saveStore(st, storePath);
 
-    if (!isAuthed(req)) {
-        sendJson(res, 401, { error: "unauthorized" });
-        return;
-    }
+    return {
+        async countUsers() {
+            return read().users.length;
+        },
 
-    const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
-    const pathname = url.pathname.replace(/\/+$/, "") || "/";
-    const store = loadStore();
+        async getUserByUsername(username) {
+            const lower = username.toLowerCase();
+            return read().users.find((u) => u.username.toLowerCase() === lower) || null;
+        },
 
-    try {
-        if (req.method === "GET" && pathname === "/api/health") {
-            sendJson(res, 200, { ok: true, scripts: store.scripts.length, shelves: store.shelves.length });
-            return;
-        }
+        async getUserById(id) {
+            return read().users.find((u) => u.id === id) || null;
+        },
 
-        if (req.method === "GET" && pathname === "/api/shelves") {
-            sendJson(res, 200, store.shelves);
-            return;
-        }
+        async listUsers() {
+            const st = read();
+            return st.users.map((u) => ({
+                id: u.id,
+                username: u.username,
+                displayName: u.displayName || u.username,
+                role: u.role === "admin" ? "admin" : "user",
+                disabled: Boolean(u.disabled),
+                scriptCount: st.scripts.filter((s) => s.ownerId === u.id).length,
+                shelfCount: st.shelves.filter((sh) => sh.userId === u.id).length,
+                createdAt: u.createdAt,
+                updatedAt: u.updatedAt
+            }));
+        },
 
-        if (req.method === "POST" && pathname === "/api/shelves") {
-            const body = await readJson(req);
-            const shelf = {
-                id: body.id || crypto.randomUUID(),
-                userId: "sync-user",
-                name: String(body.name || "Untitled Shelf").trim(),
-                createdAt: new Date().toISOString()
+        async createUser({ id, username, displayName, role, passwordHash, passwordSalt, now }) {
+            const st = read();
+            const lower = username.toLowerCase();
+            if (st.users.some((u) => u.username.toLowerCase() === lower)) {
+                throw new HttpError(409, "Username already exists.");
+            }
+            const user = { id, username, displayName, role, passwordHash, passwordSalt, disabled: false, createdAt: now, updatedAt: now };
+            st.users.push(user);
+            write(st);
+            return user;
+        },
+
+        async adoptLegacyData({ ownerId, ownerJson }) {
+            const owner = JSON.parse(ownerJson);
+            const st = read();
+            let scripts = 0;
+            let shelves = 0;
+            let versions = 0;
+            st.scripts = st.scripts.map((s) => {
+                if (!s.ownerId || s.ownerId === "sync-user") {
+                    scripts++;
+                    return { ...s, ownerId, owner, scope: "server" };
+                }
+                return s;
+            });
+            st.shelves = st.shelves.map((sh) => {
+                if (!sh.userId || sh.userId === "sync-user") {
+                    shelves++;
+                    return { ...sh, userId: ownerId };
+                }
+                return sh;
+            });
+            for (const sid of Object.keys(st.versions)) {
+                st.versions[sid] = (st.versions[sid] || []).map((v) => {
+                    if (!v.userId || v.userId === "sync-user") {
+                        versions++;
+                        return { ...v, userId: ownerId, user: owner };
+                    }
+                    return v;
+                });
+            }
+            write(st);
+            return { scripts, shelves, versions };
+        },
+
+        async updateUser(id, patch) {
+            const st = read();
+            const idx = st.users.findIndex((u) => u.id === id);
+            if (idx === -1) return null;
+            st.users[idx] = { ...st.users[idx], ...patch };
+            write(st);
+            return st.users[idx];
+        },
+
+        async deleteUser(id) {
+            const st = read();
+            const ownedIds = new Set(st.scripts.filter((s) => s.ownerId === id).map((s) => s.id));
+            st.users = st.users.filter((u) => u.id !== id);
+            st.sessions = st.sessions.filter((s) => s.userId !== id);
+            st.scripts = st.scripts.filter((s) => s.ownerId !== id);
+            st.shelves = st.shelves.filter((sh) => sh.userId !== id);
+            for (const sid of ownedIds) delete st.versions[sid];
+            write(st);
+        },
+
+        async createSession({ id, tokenHash, userId, label, expiresAt, now }) {
+            const st = read();
+            st.sessions.push({ id, tokenHash, userId, label, expiresAt, createdAt: now });
+            write(st);
+        },
+
+        async getSessionAndUser(tokenHash, nowIso) {
+            const st = read();
+            const s = st.sessions.find((item) => item.tokenHash === tokenHash);
+            if (!s) return null;
+            if (s.expiresAt && s.expiresAt < nowIso) {
+                st.sessions = st.sessions.filter((item) => item.id !== s.id);
+                write(st);
+                return null;
+            }
+            const u = st.users.find((item) => item.id === s.userId);
+            if (!u) return null;
+            return { session: s, user: u };
+        },
+
+        async listUserSessions(userId) {
+            return read()
+                .sessions.filter((s) => s.userId === userId)
+                .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+        },
+
+        async deleteSessionByTokenHash(tokenHash) {
+            const st = read();
+            st.sessions = st.sessions.filter((s) => s.tokenHash !== tokenHash);
+            write(st);
+        },
+
+        async deleteSessionById(id, userId) {
+            const st = read();
+            const prevLen = st.sessions.length;
+            st.sessions = st.sessions.filter((s) => !(s.id === id && s.userId === userId));
+            write(st);
+            return st.sessions.length < prevLen;
+        },
+
+        async deleteAllUserSessions(userId, exceptSessionId) {
+            const st = read();
+            st.sessions = st.sessions.filter((s) => s.userId !== userId || (exceptSessionId && s.id === exceptSessionId));
+            write(st);
+        },
+
+        async getUserStats(userId) {
+            const st = read();
+            const ownedIds = new Set(st.scripts.filter((s) => s.ownerId === userId).map((s) => s.id));
+            let versions = 0;
+            for (const sid of ownedIds) versions += (st.versions[sid] || []).length;
+            return {
+                scripts: ownedIds.size,
+                shelves: st.shelves.filter((sh) => sh.userId === userId).length,
+                versions,
+                sessions: st.sessions.filter((s) => s.userId === userId).length
             };
-            store.shelves.push(shelf);
-            saveStore(store);
-            sendJson(res, 201, shelf);
-            return;
-        }
+        },
 
-        const shelfDeleteMatch = pathname.match(/^\/api\/shelves\/([^/]+)$/);
-        if (req.method === "DELETE" && shelfDeleteMatch) {
-            const id = decodeURIComponent(shelfDeleteMatch[1]);
-            store.shelves = store.shelves.filter((sh) => sh.id !== id);
-            store.scripts = store.scripts.map((s) => (s.shelfId === id ? { ...s, shelfId: null } : s));
-            saveStore(store);
-            sendJson(res, 200, { ok: true });
-            return;
-        }
+        async listShelves(userId) {
+            return read().shelves.filter((sh) => sh.userId === userId);
+        },
 
-        if (req.method === "GET" && pathname === "/api/scripts") {
-            const full = url.searchParams.get("full") === "1";
-            const sorted = [...store.scripts].sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
-            sendJson(res, 200, full ? sorted : sorted.map(toSummary));
-            return;
-        }
+        async upsertShelf(userId, { id, name, createdAt }) {
+            const st = read();
+            const idx = st.shelves.findIndex((sh) => sh.id === id);
+            if (idx >= 0) {
+                if (st.shelves[idx].userId !== userId) throw new HttpError(403, "shelf not owned by account");
+                st.shelves[idx] = { ...st.shelves[idx], name };
+                write(st);
+                return st.shelves[idx];
+            }
+            const shelf = { id, userId, name, createdAt };
+            st.shelves.push(shelf);
+            write(st);
+            return shelf;
+        },
 
-        if (req.method === "POST" && pathname === "/api/scripts") {
-            const body = await readJson(req);
+        async renameShelf(userId, id, name) {
+            const st = read();
+            const idx = st.shelves.findIndex((sh) => sh.id === id && sh.userId === userId);
+            if (idx === -1) return null;
+            st.shelves[idx] = { ...st.shelves[idx], name };
+            write(st);
+            return st.shelves[idx];
+        },
+
+        async deleteShelf(userId, id) {
+            const st = read();
+            st.shelves = st.shelves.filter((sh) => !(sh.id === id && sh.userId === userId));
+            st.scripts = st.scripts.map((s) => (s.ownerId === userId && s.shelfId === id ? { ...s, shelfId: null } : s));
+            write(st);
+        },
+
+        async listScripts(userId, full) {
+            const list = read()
+                .scripts.filter((s) => s.ownerId === userId)
+                .sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
+            return full ? list : list.map(toSummary);
+        },
+
+        async getScript(userId, id) {
+            return read().scripts.find((s) => s.id === id && s.ownerId === userId) || null;
+        },
+
+        async upsertScript(userId, owner, body) {
+            const st = read();
             const now = new Date().toISOString();
-            const existingIdx = body.id ? store.scripts.findIndex((s) => s.id === body.id) : -1;
+            const id = String(body.id || crypto.randomUUID());
+            const existingIdx = st.scripts.findIndex((s) => s.id === id);
+            if (existingIdx >= 0 && st.scripts[existingIdx].ownerId !== userId) {
+                throw new HttpError(403, "script not owned by account");
+            }
+            const prev = existingIdx >= 0 ? st.scripts[existingIdx] : null;
             const script = {
-                id: body.id || crypto.randomUUID(),
-                ownerId: "sync-user",
-                owner: body.owner || { id: "sync-user", username: "Writer", avatarUrl: null },
-                title: String(body.title || "Untitled Screenplay").trim(),
-                content: body.content ?? { type: "doc", content: [{ type: "sceneHeading", content: [] }] },
-                titlePage: body.titlePage ?? null,
-                beatBoard: body.beatBoard !== undefined ? body.beatBoard : existingIdx >= 0 ? store.scripts[existingIdx].beatBoard ?? null : null,
-                shelfId: body.shelfId ?? null,
-                category: body.category ?? null,
-                scope: "studio",
-                wordCount: body.wordCount || 0,
-                sceneCount: body.sceneCount || 0,
-                userRole: "owner",
-                collaborators: [],
-                createdAt: body.createdAt || now,
+                id,
+                ownerId: userId,
+                owner,
+                title: String(body.title || prev?.title || "Untitled Screenplay").trim() || "Untitled Screenplay",
+                content: body.content ?? prev?.content ?? { type: "doc", content: [{ type: "sceneHeading", content: [] }] },
+                titlePage: body.titlePage !== undefined ? body.titlePage : prev?.titlePage ?? null,
+                beatBoard: body.beatBoard !== undefined ? body.beatBoard : prev?.beatBoard ?? null,
+                shelfId: body.shelfId !== undefined ? body.shelfId : prev?.shelfId ?? null,
+                category: body.category !== undefined ? body.category : prev?.category ?? null,
+                scope: "server",
+                wordCount: body.wordCount !== undefined ? Number(body.wordCount) : prev?.wordCount || 0,
+                sceneCount: body.sceneCount !== undefined ? Number(body.sceneCount) : prev?.sceneCount || 0,
+                createdAt: prev?.createdAt || body.createdAt || now,
                 updatedAt: body.updatedAt || now
             };
             if (existingIdx >= 0) {
-                store.scripts[existingIdx] = script;
+                st.scripts[existingIdx] = script;
             } else {
-                store.scripts.push(script);
-                store.versions[script.id] = store.versions[script.id] || [];
+                st.scripts.push(script);
+                st.versions[id] = st.versions[id] || [];
             }
-            saveStore(store);
-            sendJson(res, existingIdx >= 0 ? 200 : 201, script);
-            return;
-        }
+            write(st);
+            return { created: existingIdx === -1, script };
+        },
 
-        const scriptMatch = pathname.match(/^\/api\/scripts\/([^/]+)$/);
-        if (scriptMatch) {
-            const id = decodeURIComponent(scriptMatch[1]);
-            const idx = store.scripts.findIndex((s) => s.id === id);
+        async patchScript(userId, id, body) {
+            const st = read();
+            const idx = st.scripts.findIndex((s) => s.id === id && s.ownerId === userId);
+            if (idx === -1) return null;
+            const prev = st.scripts[idx];
+            const updated = {
+                ...prev,
+                title: body.title !== undefined ? String(body.title).trim() || prev.title : prev.title,
+                content: body.content !== undefined ? body.content : prev.content,
+                titlePage: body.titlePage !== undefined ? body.titlePage : prev.titlePage,
+                beatBoard: body.beatBoard !== undefined ? body.beatBoard : prev.beatBoard ?? null,
+                shelfId: body.shelfId !== undefined ? body.shelfId : prev.shelfId,
+                category: body.category !== undefined ? body.category : prev.category,
+                scope: "server",
+                wordCount: body.wordCount !== undefined ? Number(body.wordCount) : prev.wordCount,
+                sceneCount: body.sceneCount !== undefined ? Number(body.sceneCount) : prev.sceneCount,
+                updatedAt: body.updatedAt || new Date().toISOString()
+            };
+            st.scripts[idx] = updated;
+            write(st);
+            return updated;
+        },
 
-            if (req.method === "GET") {
-                if (idx === -1) return sendJson(res, 404, { error: "not found" });
-                return sendJson(res, 200, store.scripts[idx]);
-            }
+        async deleteScript(userId, id) {
+            const st = read();
+            if (!st.scripts.some((s) => s.id === id && s.ownerId === userId)) return;
+            st.scripts = st.scripts.filter((s) => !(s.id === id && s.ownerId === userId));
+            delete st.versions[id];
+            write(st);
+        },
 
-            if (req.method === "PATCH") {
-                if (idx === -1) return sendJson(res, 404, { error: "not found" });
-                const body = await readJson(req);
-                const prev = store.scripts[idx];
-                const updated = {
-                    ...prev,
-                    title: body.title !== undefined ? String(body.title).trim() || prev.title : prev.title,
-                    content: body.content !== undefined ? body.content : prev.content,
-                    titlePage: body.titlePage !== undefined ? body.titlePage : prev.titlePage,
-                    beatBoard: body.beatBoard !== undefined ? body.beatBoard : prev.beatBoard ?? null,
-                    shelfId: body.shelfId !== undefined ? body.shelfId : prev.shelfId,
-                    category: body.category !== undefined ? body.category : prev.category,
-                    scope: "studio",
-                    wordCount: body.wordCount !== undefined ? body.wordCount : prev.wordCount,
-                    sceneCount: body.sceneCount !== undefined ? body.sceneCount : prev.sceneCount,
-                    updatedAt: body.updatedAt || new Date().toISOString()
-                };
-                store.scripts[idx] = updated;
-                saveStore(store);
-                return sendJson(res, 200, updated);
-            }
+        async listVersions(userId, scriptId) {
+            const st = read();
+            if (!st.scripts.some((s) => s.id === scriptId && s.ownerId === userId)) return [];
+            return st.versions[scriptId] || [];
+        },
 
-            if (req.method === "DELETE") {
-                store.scripts = store.scripts.filter((s) => s.id !== id);
-                store.versions = Object.fromEntries(Object.entries(store.versions).filter(([k]) => k !== id));
-                saveStore(store);
-                return sendJson(res, 200, { ok: true });
-            }
-        }
+        async createVersion(userId, owner, scriptId, body) {
+            const st = read();
+            if (!st.scripts.some((s) => s.id === scriptId && s.ownerId === userId)) return null;
+            const version = {
+                id: String(body.id || crypto.randomUUID()),
+                screenplayId: scriptId,
+                userId,
+                user: owner,
+                name: String(body.name || `Snapshot ${new Date().toISOString()}`).trim(),
+                content: body.content ?? { type: "doc", content: [] },
+                wordCount: Number(body.wordCount || 0),
+                sceneCount: Number(body.sceneCount || 0),
+                createdAt: body.createdAt || new Date().toISOString()
+            };
+            st.versions[scriptId] = st.versions[scriptId] || [];
+            st.versions[scriptId].unshift(version);
+            write(st);
+            return version;
+        },
 
-        const versionsMatch = pathname.match(/^\/api\/scripts\/([^/]+)\/versions$/);
-        if (versionsMatch) {
-            const scriptId = decodeURIComponent(versionsMatch[1]);
-            if (req.method === "GET") {
-                return sendJson(res, 200, store.versions[scriptId] || []);
-            }
-            if (req.method === "POST") {
-                const body = await readJson(req);
-                const version = {
-                    id: body.id || crypto.randomUUID(),
-                    screenplayId: scriptId,
-                    userId: "sync-user",
-                    user: { id: "sync-user", username: "Writer", avatarUrl: null },
-                    name: String(body.name || `Snapshot ${new Date().toISOString()}`).trim(),
-                    content: body.content ?? { type: "doc", content: [] },
-                    wordCount: body.wordCount || 0,
-                    sceneCount: body.sceneCount || 0,
-                    createdAt: new Date().toISOString()
-                };
-                const list = store.versions[scriptId] || [];
-                list.unshift(version);
-                store.versions[scriptId] = list;
-                saveStore(store);
-                return sendJson(res, 201, version);
-            }
-        }
-
-        const restoreMatch = pathname.match(/^\/api\/scripts\/([^/]+)\/versions\/([^/]+)\/restore$/);
-        if (req.method === "POST" && restoreMatch) {
-            const scriptId = decodeURIComponent(restoreMatch[1]);
-            const versionId = decodeURIComponent(restoreMatch[2]);
-            const version = (store.versions[scriptId] || []).find((v) => v.id === versionId);
-            const idx = store.scripts.findIndex((s) => s.id === scriptId);
-            if (!version || idx === -1) return sendJson(res, 404, { error: "not found" });
-            store.scripts[idx] = {
-                ...store.scripts[idx],
-                content: version.content,
-                wordCount: version.wordCount,
-                sceneCount: version.sceneCount,
+        async restoreVersion(userId, scriptId, versionId) {
+            const st = read();
+            const idx = st.scripts.findIndex((s) => s.id === scriptId && s.ownerId === userId);
+            if (idx === -1) return null;
+            const ver = (st.versions[scriptId] || []).find((v) => v.id === versionId);
+            if (!ver) return null;
+            st.scripts[idx] = {
+                ...st.scripts[idx],
+                content: ver.content,
+                wordCount: ver.wordCount,
+                sceneCount: ver.sceneCount,
                 updatedAt: new Date().toISOString()
             };
-            saveStore(store);
-            return sendJson(res, 200, store.scripts[idx]);
+            write(st);
+            return st.scripts[idx];
         }
+    };
+}
 
-        sendJson(res, 404, { error: "not found" });
-    } catch (err) {
-        sendJson(res, 400, { error: err instanceof Error ? err.message : "bad request" });
-    }
-});
+function readRawBody(req) {
+    return new Promise((resolve, reject) => {
+        let size = 0;
+        const chunks = [];
+        req.on("data", (c) => {
+            size += c.length;
+            if (size > MAX_BODY_BYTES) {
+                reject(new Error("payload too large"));
+                req.destroy();
+                return;
+            }
+            chunks.push(c);
+        });
+        req.on("end", () => resolve(chunks.length ? Buffer.concat(chunks) : undefined));
+        req.on("error", reject);
+    });
+}
 
-server.listen(PORT, HOST, () => {
-    process.stdout.write(`wayditor-server listening on http://${HOST}:${PORT}\n`);
-});
+export function createNodeServer(storePath = STORE_PATH) {
+    const handle = createServerHandler(createJsonAdapter(storePath));
+    return http.createServer(async (req, res) => {
+        try {
+            const proto = req.headers["x-forwarded-proto"] || "http";
+            const url = new URL(req.url || "/", `${proto}://${req.headers.host || "localhost"}`);
+            const hasBody = req.method !== "GET" && req.method !== "HEAD" && req.method !== "OPTIONS";
+            const body = hasBody ? await readRawBody(req) : undefined;
+            const webReq = new Request(url, {
+                method: req.method,
+                headers: req.headers,
+                body
+            });
+            const webRes = await handle(webReq);
+            const hdrObj = {};
+            const setCookies = typeof webRes.headers.getSetCookie === "function" ? webRes.headers.getSetCookie() : [];
+            for (const [k, v] of webRes.headers.entries()) {
+                if (k.toLowerCase() !== "set-cookie") hdrObj[k] = v;
+            }
+            if (setCookies.length > 0) hdrObj["set-cookie"] = setCookies;
+            res.writeHead(webRes.status, hdrObj);
+            const buf = Buffer.from(await webRes.arrayBuffer());
+            res.end(buf);
+        } catch (err) {
+            res.writeHead(500, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ error: err instanceof Error ? err.message : "server error" }));
+        }
+    });
+}
+
+const isDirectRun = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname);
+if (isDirectRun) {
+    const server = createNodeServer();
+    server.listen(PORT, HOST, () => {
+        process.stdout.write(`wayditor-server listening on http://${HOST}:${PORT}\n`);
+    });
+}

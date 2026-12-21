@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useEffect, useMemo, useState, useCallback, useRef, Suspense } from "react";
+import { useEffect, useMemo, useState, useCallback, useRef, Suspense } from "react";
+import type React from "react";
 import { useSearchParams } from "next/navigation";
 import { useEditor, EditorContent } from "@tiptap/react";
 import { TextSelection } from "@tiptap/pm/state";
@@ -37,9 +38,20 @@ import { VersionHistoryDrawer, type VersionSnapshot } from "@/components/Version
 import { TitlePage, type TitlePageData } from "@/components/TitlePage";
 import { InsertImageDialog } from "@/components/InsertImageDialog";
 import { MobileKeyboardToolbar } from "@/components/MobileKeyboardToolbar";
-import { InviteUserModal } from "@/components/InviteUserModal";
-import { AccessGuard, useStudioAuth, canAccessScript } from "@/components/AccessGuard";
-import { getScriptById, updateScript, getStoredPageTheme, setStoredPageTheme, type PageTheme } from "@/lib/ScriptStorage";
+import { AuthProvider, useWayditorAuth } from "@/components/AuthProvider";
+import {
+    LEGACY_STASH_STORAGE_KEY,
+    LEGACY_VERSIONS_STORAGE_KEY,
+    STASH_STORAGE_KEY,
+    VERSIONS_STORAGE_KEY,
+    getStoredPageTheme,
+    readMigratedStorage,
+    readScriptDocRaw,
+    scriptDocStorageKey,
+    setStoredPageTheme,
+    updateScript,
+    type PageTheme
+} from "@/lib/ScriptStorage";
 import { ScriptApiClient, subscribeToScriptEvents } from "@/lib/ScriptApiClient";
 import { NotesDrawer } from "@/components/NotesDrawer";
 import { loadPrefs, savePrefs, getFontCss, DEFAULT_PREFS, type EditorPrefs } from "@/lib/prefs";
@@ -77,28 +89,13 @@ const DEFAULT_TITLE_PAGE: TitlePageData = {
     draftInfo: ""
 };
 
-const STASH_STORAGE_KEY = "stairway_screenplay_stash_v1";
-const VERSIONS_STORAGE_KEY = "stairway_screenplay_versions_v1";
-
 function ScreenplayEditorContent() {
     const searchParams = useSearchParams();
     const scriptId = searchParams.get("id");
-    const { user, isAdmin } = useStudioAuth();
+    const { user, displayName } = useWayditorAuth();
 
-    const [serverRole, setServerRole] = useState<"owner" | "editor" | "viewer" | null>(null);
-
-    const userRole = useMemo(() => {
-        if (isAdmin) return "admin";
-        if (serverRole) return serverRole;
-        const invite = user?.acceptedInvites?.find((i: any) => !i.scriptId || i.scriptId === scriptId);
-        return invite?.role || (user?.isInvited ? "editor" : "viewer");
-    }, [isAdmin, serverRole, user, scriptId]);
-
-    const isReadOnly = !isAdmin && userRole === "viewer";
+    const isReadOnly = false;
     const isReadOnlyRef = useRef(isReadOnly);
-    useEffect(() => {
-        isReadOnlyRef.current = isReadOnly;
-    }, [isReadOnly]);
 
     const userRef = useRef(user);
     useEffect(() => {
@@ -111,13 +108,15 @@ function ScreenplayEditorContent() {
     const [pageTheme, setPageTheme] = useState<PageTheme>("dark");
     const [isFocusMode, setIsFocusMode] = useState(false);
     const [isNavOpen, setIsNavOpen] = useState(true);
+    useEffect(() => {
+        if (window.matchMedia("(max-width: 767px)").matches) setIsNavOpen(false);
+    }, []);
     const [isStashOpen, setIsStashOpen] = useState(false);
     const [isHistoryOpen, setIsHistoryOpen] = useState(false);
     const [isNotesOpen, setIsNotesOpen] = useState(false);
     const [prefs, setPrefs] = useState<EditorPrefs>(DEFAULT_PREFS);
     const scrollRef = useRef<HTMLElement>(null);
     const [insertImageOpen, setInsertImageOpen] = useState(false);
-    const [isInviteOpen, setIsInviteOpen] = useState(false);
     const [scriptTitle, setScriptTitle] = useState("Untitled Screenplay");
 
     // WCAG 2.4.2: name the tab after the open screenplay
@@ -245,7 +244,7 @@ function ScreenplayEditorContent() {
     }, [scriptId]);
 
     const currentStorageKey = useMemo(() => {
-        return scriptId ? `stairway_script_doc_${scriptId}` : "stairway_screenplay_draft_v1";
+        return scriptDocStorageKey(scriptId);
     }, [scriptId]);
 
     const currentStorageKeyRef = useRef(currentStorageKey);
@@ -256,36 +255,10 @@ function ScreenplayEditorContent() {
     const isHydratedRef = useRef(false);
     const loadedScriptIdRef = useRef<string | null>(null);
 
-    // sync script metadata when script id changes
-    useEffect(() => {
-        if (!scriptId) return;
-        const doc = getScriptById(scriptId);
-        if (doc) {
-            setScriptTitle(doc.title);
-            if (doc.titlePage) {
-                setTitlePageData((prev) => ({
-                    ...prev,
-                    title: doc.titlePage?.title || doc.title || prev.title,
-                    author: doc.titlePage?.author || doc.author || prev.author,
-                    basedOn: doc.titlePage?.basedOn ?? prev.basedOn,
-                    contact: doc.titlePage?.contact ?? prev.contact,
-                    draftInfo: doc.titlePage?.draftInfo ?? prev.draftInfo
-                }));
-            } else {
-                setTitlePageData((prev) => ({
-                    ...prev,
-                    title: doc.title,
-                    author: doc.author || ""
-                }));
-            }
-        }
-    }, [scriptId]);
-
     const initialContent = useMemo(() => {
         if (typeof window === "undefined") return DEFAULT_SCRIPT_CONTENT;
         try {
-            const key = scriptId ? `stairway_script_doc_${scriptId}` : "stairway_screenplay_draft_v1";
-            const saved = localStorage.getItem(key);
+            const saved = readScriptDocRaw(scriptId);
             if (saved) {
                 const parsed = JSON.parse(saved);
                 if (parsed && typeof parsed === "object" && parsed.type === "doc" && Array.isArray(parsed.content)) {
@@ -966,13 +939,13 @@ function ScreenplayEditorContent() {
                 }
             }
 
-            // static author metadata avoids storing sensitive auth data in local storage
+            // fallback author metadata uses the active writer name
             const snapshot: VersionSnapshot = {
                 id: `milestone-${Date.now()}`,
                 name,
                 timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
                 isoDate: new Date().toISOString(),
-                author: "Local",
+                author: displayName,
                 avatarUrl: null,
                 wordCount: wordCount,
                 sceneCount: scenes.length,
@@ -987,7 +960,7 @@ function ScreenplayEditorContent() {
                 return updated;
             });
         },
-        [editor, wordCount, scenes.length, isReadOnly]
+        [editor, wordCount, scenes.length, isReadOnly, displayName]
     );
 
     // restore canvas to selected historical version
@@ -1017,13 +990,12 @@ function ScreenplayEditorContent() {
             }
 
             const currentJson = editor.getJSON();
-            // static author metadata avoids storing sensitive auth data in local storage
             const backup: VersionSnapshot = {
                 id: `auto-backup-${Date.now()}`,
                 name: `Pre-restore Backup (${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })})`,
                 timestamp: "Just now",
                 isoDate: new Date().toISOString(),
-                author: "Local",
+                author: displayName,
                 avatarUrl: null,
                 wordCount: wordCount,
                 sceneCount: scenes.length,
@@ -1043,7 +1015,7 @@ function ScreenplayEditorContent() {
                 return updated;
             });
         },
-        [editor, wordCount, scenes.length, isReadOnly, analyzeScript]
+        [editor, wordCount, scenes.length, isReadOnly, analyzeScript, displayName]
     );
 
     const handlePreviewVersion = useCallback(
@@ -1369,22 +1341,16 @@ function ScreenplayEditorContent() {
             try {
                 let targetScriptId = scriptId;
 
-                // fallback to server screenplays or migrate local draft
+                // fallback to existing screenplays or migrate local draft
                 if (!targetScriptId) {
                     const serverScripts = await ScriptApiClient.listScripts().catch(() => []);
                     if (!isCancelled && serverScripts.length > 0 && serverScripts[0]) {
                         targetScriptId = serverScripts[0].id;
                         window.history.replaceState(null, "", `?id=${encodeURIComponent(targetScriptId)}`);
                     } else if (!isCancelled) {
-                        if (!isAdmin) {
-                            window.location.href = "/";
-                            return;
-                        }
-
-                        // check if user has existing local draft to migrate
                         let localDraftJson: any = null;
                         try {
-                            const saved = localStorage.getItem("stairway_screenplay_draft_v1");
+                            const saved = readScriptDocRaw(null);
                             if (saved) {
                                 const parsed = JSON.parse(saved);
                                 if (parsed?.type === "doc" && Array.isArray(parsed?.content) && parsed.content.length > 0) {
@@ -1410,7 +1376,6 @@ function ScreenplayEditorContent() {
 
                 if (isCancelled) return;
 
-                // fetch script and revision log from server
                 if (targetScriptId) {
                     loadedScriptIdRef.current = targetScriptId;
                     try {
@@ -1438,23 +1403,14 @@ function ScreenplayEditorContent() {
                                 editor?.commands.setContent(script.content as any, { emitUpdate: false });
                             }
 
-                            if (script.userRole) {
-                                setServerRole(script.userRole);
-                            }
-
                             const serverVersions = await ScriptApiClient.listVersions(targetScriptId).catch(() => []);
                             if (!isCancelled && serverVersions.length > 0) {
                                 setVersions(serverVersions.map(toClientVersionSnapshot));
                             }
                         }
                     } catch (e) {
-                        console.error("Failed to load script from server", e);
-                        if (!isAdmin) {
-                            window.location.href = "/";
-                            return;
-                        }
-                        const storageKey = `stairway_script_doc_${targetScriptId}`;
-                        const saved = localStorage.getItem(storageKey) || localStorage.getItem("stairway_screenplay_draft_v1");
+                        console.error("Failed to load script", e);
+                        const saved = readScriptDocRaw(targetScriptId) || readScriptDocRaw(null);
                         if (saved) {
                             try {
                                 const parsed = JSON.parse(saved);
@@ -1465,11 +1421,7 @@ function ScreenplayEditorContent() {
                         }
                     }
                 } else {
-                    if (!isAdmin) {
-                        window.location.href = "/";
-                        return;
-                    }
-                    const saved = localStorage.getItem("stairway_screenplay_draft_v1");
+                    const saved = readScriptDocRaw(null);
                     if (saved) {
                         try {
                             const parsed = JSON.parse(saved);
@@ -1482,7 +1434,7 @@ function ScreenplayEditorContent() {
 
                 if (!isCancelled) {
                     try {
-                        const savedStash = localStorage.getItem(STASH_STORAGE_KEY);
+                        const savedStash = readMigratedStorage(STASH_STORAGE_KEY, LEGACY_STASH_STORAGE_KEY);
                         if (savedStash) setStashItems(JSON.parse(savedStash));
                     } catch {}
 
@@ -1823,44 +1775,18 @@ function ScreenplayEditorContent() {
 
     if (!mounted) {
         return (
-            <div className="flex items-center justify-center min-h-screen bg-[#1a1c1f] text-zinc-400 font-mono text-xs select-none">
-                Initializing Studio...
-            </div>
-        );
-    }
-
-    // verify authorization for individual screenplay if script id is provided
-    const isPermittedScript = !scriptId || canAccessScript(user, scriptId);
-    if (!isPermittedScript) {
-        return (
-            <div className="flex flex-col items-center justify-center min-h-screen bg-[#0e1015] p-6 text-center select-none text-zinc-300 font-mono">
-                <div className="w-12 h-12 rounded-full bg-red-950/40 border border-red-500/30 flex items-center justify-center text-red-400 mb-4 font-semibold text-lg">
-                    !
-                </div>
-                <h1 className="text-sm font-semibold tracking-wider text-zinc-200 uppercase mb-2">Access Restricted</h1>
-                <p className="text-xs text-zinc-400 max-w-md mb-6 leading-relaxed">
-                    You do not have access to this screenplay. Access to individual scripts requires an administrator role or an explicit
-                    invite from the author.
-                </p>
-                <div className="flex items-center gap-3">
-                    <a
-                        href="/"
-                        className="px-4 py-2 bg-[#1c1f2b] hover:bg-[#252a3a] border border-[#262933] hover:border-zinc-500 rounded text-xs text-zinc-200 transition-colors"
-                    >
-                        Return to Dashboard
-                    </a>
-                </div>
+            <div className="flex items-center justify-center min-h-dvh bg-[#1a1c1f] text-zinc-400 font-mono text-xs select-none">
+                Initializing Editor...
             </div>
         );
     }
 
     return (
-        <div className="flex flex-col h-screen overflow-hidden bg-[#1a1c1f] script-editor-page">
+        <div className="flex flex-col h-dvh overflow-hidden bg-[#1a1c1f] script-editor-page">
             <p id="screenplay-editor-help" className="sr-only">
                 Tab and Shift+Tab change the screenplay element. To leave the editor with the keyboard, press Escape then Tab, or press
                 Control+M to make Tab move focus. Control+Slash opens the block menu; Alt+Shift+Up or Down moves the current block.
             </p>
-            {/* Arc Studio Pure Minimalist Header */}
             <ScreenplayToolbar
                 editor={editor}
                 scriptTitle={scriptTitle}
@@ -1876,10 +1802,7 @@ function ScreenplayEditorContent() {
                 setIsStashOpen={setIsStashOpen}
                 isHistoryOpen={isHistoryOpen}
                 setIsHistoryOpen={setIsHistoryOpen}
-                isAdmin={isAdmin}
                 isReadOnly={isReadOnly}
-                user={user}
-                onOpenInviteModal={() => setIsInviteOpen(true)}
                 pageTheme={pageTheme}
                 onTogglePageTheme={handleTogglePageTheme}
                 prefs={prefs}
@@ -2503,14 +2426,6 @@ function ScreenplayEditorContent() {
                 {/* In-script Storyboard Image Dialog */}
                 <InsertImageDialog isOpen={insertImageOpen} onClose={() => setInsertImageOpen(false)} onInsert={handleInsertImage} />
 
-                {/* Invite Collaborator Modal */}
-                <InviteUserModal
-                    isOpen={isInviteOpen}
-                    onClose={() => setIsInviteOpen(false)}
-                    scriptId={scriptId || undefined}
-                    scriptTitle={titlePageData.title || scriptTitle || "Untitled Screenplay"}
-                />
-
                 {/* Find & Replace Drawer */}
                 {layoutMode !== "beatboard" && layoutMode !== "outline" && (
                     <FindReplaceBar
@@ -2545,9 +2460,9 @@ function ScreenplayEditorContent() {
                     onOpenFormattingMenu={isReadOnly ? undefined : () => window.setTimeout(openFormattingMenuAtCursor, 0)}
                 />
 
-                {/* Arc Studio Bottom-Right Status Telemetry Capsule */}
+                {/* Bottom-Right Status Capsule */}
                 {!isFocusMode && layoutMode !== "beatboard" && layoutMode !== "outline" && (
-                    <div className="no-print fixed bottom-12 md:bottom-6 right-4 md:right-6 z-30 flex items-center gap-2 px-2.5 md:px-3 py-1 md:py-1.5 bg-[#16171a]/95 hover:bg-[#212326] border border-[#33353a] rounded-full text-[11px] md:text-xs font-mono text-zinc-400 shadow-xl backdrop-blur-md select-none transition-colors">
+                    <div className="no-print fixed bottom-14 md:bottom-6 right-4 md:right-6 mb-[env(safe-area-inset-bottom)] z-30 flex items-center gap-2 px-2.5 md:px-3 py-1 md:py-1.5 bg-[#16171a]/95 hover:bg-[#212326] border border-[#33353a] rounded-full text-[11px] md:text-xs font-mono text-zinc-400 shadow-xl backdrop-blur-md select-none transition-colors">
                         <span className="hidden sm:inline">{wordCount} words</span>
                         <span className="hidden sm:inline text-zinc-400">|</span>
                         <span className="text-zinc-200 font-semibold">
@@ -2576,14 +2491,14 @@ export default function ScreenplayEditorPage() {
     return (
         <Suspense
             fallback={
-                <div className="flex items-center justify-center min-h-screen bg-[#1a1c1f] text-zinc-400 font-mono text-xs select-none">
+                <div className="flex items-center justify-center min-h-dvh bg-[#1a1c1f] text-zinc-400 font-mono text-xs select-none">
                     Loading Screenplay Editor...
                 </div>
             }
         >
-            <AccessGuard>
+            <AuthProvider>
                 <ScreenplayEditorContent />
-            </AccessGuard>
+            </AuthProvider>
         </Suspense>
     );
 }

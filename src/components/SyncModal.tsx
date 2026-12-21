@@ -1,64 +1,131 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
-import { X, RefreshCw, CheckCircle2, AlertCircle, Unplug } from "lucide-react";
+import { useEffect, useState } from "react";
+import type React from "react";
+import {
+    X,
+    RefreshCw,
+    CheckCircle2,
+    AlertCircle,
+    LogOut,
+    ExternalLink,
+    CloudUpload,
+    Copy,
+    Laptop,
+    Server
+} from "lucide-react";
 import { Dialog } from "@/components/Dialog";
-import { loadSyncConfig, saveSyncConfig, testSyncServer, type SyncConfig } from "@/lib/sync";
+import { useWayditorAuth } from "@/components/AuthProvider";
+import { probeServerHealth, normalizeServerUrl } from "@/lib/auth";
 import { ScriptApiClient } from "@/lib/ScriptApiClient";
 
 interface SyncModalProps {
     open: boolean;
     onClose: () => void;
-    onConfigChange?: (config: SyncConfig) => void;
     onSynced?: () => void;
+    localCount?: number;
 }
 
-export function SyncModal({ open, onClose, onConfigChange, onSynced }: SyncModalProps) {
-    const [url, setUrl] = useState("");
-    const [token, setToken] = useState("");
-    const [enabled, setEnabled] = useState(false);
+export function SyncModal({ open, onClose, onSynced, localCount = 0 }: SyncModalProps) {
+    const { auth, user, isServerMode, syncStatus, login, setupAdmin, logout, updateLocalName } = useWayditorAuth();
+    const [tab, setTab] = useState<"local" | "server">(isServerMode ? "server" : "local");
+    const [localNameInput, setLocalNameInput] = useState(auth.localName);
+    const [serverUrl, setServerUrl] = useState(auth.serverUrl);
+    const [username, setUsername] = useState("");
+    const [displayName, setDisplayName] = useState("");
+    const [password, setPassword] = useState("");
+    const [confirmPassword, setConfirmPassword] = useState("");
+    const [setupRequired, setSetupRequired] = useState(false);
     const [busy, setBusy] = useState(false);
     const [status, setStatus] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
 
     useEffect(() => {
         if (!open) return;
-        const cfg = loadSyncConfig();
-        setUrl(cfg.url);
-        setToken(cfg.token);
-        setEnabled(cfg.enabled);
+        setTab(isServerMode ? "server" : "local");
+        setLocalNameInput(auth.localName || "Writer");
+        setServerUrl(auth.serverUrl || "");
+        setPassword("");
+        setConfirmPassword("");
+        setSetupRequired(false);
         setStatus(null);
-    }, [open]);
+    }, [open, isServerMode, auth.localName, auth.serverUrl]);
 
-    const handleSave = async () => {
-        const clean = saveSyncConfig({ url, token, enabled: enabled && Boolean(url.trim()) });
-        onConfigChange?.(clean);
-        if (clean.enabled) {
+    const handleSaveLocal = () => {
+        updateLocalName(localNameInput);
+        setStatus({ kind: "ok", text: "Local writer profile saved." });
+    };
+
+    const handleSwitchToLocal = async () => {
+        updateLocalName(localNameInput);
+        if (isServerMode) {
             setBusy(true);
-            const res = await testSyncServer(clean);
+            await logout();
             setBusy(false);
-            setStatus({ kind: res.ok ? "ok" : "err", text: res.message });
-        } else {
-            setStatus({ kind: "ok", text: "Saved offline mode." });
+        }
+        setTab("local");
+        onSynced?.();
+        setStatus({ kind: "ok", text: "Switched to Local Mode. Personal scripts stay on this device." });
+    };
+
+    const handleCheckServer = async () => {
+        setBusy(true);
+        setStatus(null);
+        const info = await probeServerHealth(serverUrl);
+        setBusy(false);
+        setSetupRequired(info.setupRequired);
+        setStatus({ kind: info.ok ? "ok" : "err", text: info.message });
+    };
+
+    const handleSubmitServerAuth = async (e: React.FormEvent) => {
+        e.preventDefault();
+        const cleanUrl = normalizeServerUrl(serverUrl);
+        if (!cleanUrl) {
+            setStatus({ kind: "err", text: "Enter a server URL first." });
+            return;
+        }
+        setBusy(true);
+        setStatus(null);
+        try {
+            const info = await probeServerHealth(cleanUrl);
+            if (!info.ok) {
+                setBusy(false);
+                setStatus({ kind: "err", text: info.message });
+                return;
+            }
+            if (info.setupRequired && !setupRequired) {
+                setSetupRequired(true);
+                setBusy(false);
+                setStatus({ kind: "ok", text: info.message });
+                return;
+            }
+            if (setupRequired) {
+                if (password !== confirmPassword) {
+                    setBusy(false);
+                    setStatus({ kind: "err", text: "Passwords do not match." });
+                    return;
+                }
+                await setupAdmin({ serverUrl: cleanUrl, username, displayName, password });
+                setStatus({ kind: "ok", text: "Admin account created and signed in." });
+            } else {
+                await login({ serverUrl: cleanUrl, username, password });
+                setStatus({ kind: "ok", text: "Signed in and synced server scripts." });
+            }
+            setPassword("");
+            setConfirmPassword("");
+            onSynced?.();
+        } catch (err) {
+            setStatus({ kind: "err", text: err instanceof Error ? err.message : "Authentication failed." });
+        } finally {
+            setBusy(false);
         }
     };
 
-    const handleTest = async () => {
-        setBusy(true);
-        setStatus(null);
-        const res = await testSyncServer({ url, token, enabled: true });
-        setBusy(false);
-        setStatus({ kind: res.ok ? "ok" : "err", text: res.message });
-    };
-
     const handleSyncNow = async () => {
-        const clean = saveSyncConfig({ url, token, enabled: true });
-        setEnabled(clean.enabled);
-        onConfigChange?.(clean);
         setBusy(true);
         setStatus(null);
         try {
             const count = await ScriptApiClient.syncWithServer();
-            setStatus({ kind: "ok", text: `Synced ${count} script(s). Local-only scripts untouched.` });
+            setStatus({ kind: "ok", text: `Synced ${count} server script(s). Local-only scripts untouched.` });
             onSynced?.();
         } catch (err) {
             setStatus({ kind: "err", text: err instanceof Error ? err.message : "Sync failed." });
@@ -67,128 +134,370 @@ export function SyncModal({ open, onClose, onConfigChange, onSynced }: SyncModal
         }
     };
 
-    const handleDisconnect = () => {
-        const clean = saveSyncConfig({ url: "", token: "", enabled: false });
-        setUrl("");
-        setToken("");
-        setEnabled(false);
-        onConfigChange?.(clean);
-        setStatus({ kind: "ok", text: "Disconnected. All scripts remain on this device." });
+    const handlePushAllLocal = async (move: boolean) => {
+        setBusy(true);
+        setStatus(null);
+        try {
+            const count = await ScriptApiClient.syncAllLocalToServer({ move });
+            setStatus({
+                kind: "ok",
+                text: move
+                    ? `Moved ${count} local script(s) into your server space.`
+                    : `Uploaded copy of ${count} local script(s) to your server space.`
+            });
+            onSynced?.();
+        } catch (err) {
+            setStatus({ kind: "err", text: err instanceof Error ? err.message : "Upload failed." });
+        } finally {
+            setBusy(false);
+        }
+    };
+
+    const handleOpenPortal = () => {
+        if (!auth.serverUrl) return;
+        window.open(auth.serverUrl, "_blank", "noopener,noreferrer");
     };
 
     return (
-        <Dialog open={open} onClose={onClose} labelledBy="sync-modal-title" className="w-full max-w-md bg-[#212326] border border-[#33353a] rounded-xl shadow-2xl p-5 text-zinc-200">
+        <Dialog
+            open={open}
+            onClose={onClose}
+            labelledBy="sync-modal-title"
+            className="w-full max-w-md bg-[#212326] border border-[#33353a] rounded-xl shadow-2xl p-5 text-zinc-200"
+        >
             <div className="flex items-center justify-between mb-4">
                 <h2 id="sync-modal-title" className="text-sm font-semibold uppercase tracking-wider text-zinc-100">
-                    Custom Sync Server
+                    Workspace Mode & Account
                 </h2>
                 <button
                     type="button"
                     onClick={onClose}
-                    aria-label="Close sync settings"
+                    aria-label="Close workspace mode settings"
                     className="p-1 text-zinc-400 hover:text-white rounded-lg"
                 >
                     <X className="w-4 h-4" />
                 </button>
             </div>
 
-            <div className="space-y-3.5 text-xs">
-                <div>
-                    <label htmlFor="sync-server-url" className="block text-[11px] font-semibold text-zinc-400 uppercase mb-1.5">
-                        Server API URL
-                    </label>
-                    <input
-                        id="sync-server-url"
-                        type="url"
-                        value={url}
-                        onChange={(e) => setUrl(e.target.value)}
-                        placeholder="https://your-server.example.com"
-                        className="w-full px-3 py-2 bg-[#16171a] border border-[#33353a] rounded-lg text-sm text-zinc-100 placeholder-zinc-500 focus:outline-none focus:border-[#4c8aec]"
-                    />
-                </div>
+            {/* Mode Switcher Tabs */}
+            <div className="grid grid-cols-2 gap-1.5 bg-[#16171a] p-1 rounded-lg border border-[#33353a] mb-4 text-xs font-medium">
+                <button
+                    type="button"
+                    onClick={() => {
+                        setTab("local");
+                        setStatus(null);
+                    }}
+                    className={`flex items-center justify-center gap-1.5 py-2 rounded-md transition-colors ${
+                        tab === "local" ? "bg-[#27292c] text-[#60a5fa]" : "text-zinc-400 hover:text-zinc-200"
+                    }`}
+                >
+                    <Laptop className="w-3.5 h-3.5" />
+                    <span>Local Mode</span>
+                </button>
+                <button
+                    type="button"
+                    onClick={() => {
+                        setTab("server");
+                        setStatus(null);
+                    }}
+                    className={`flex items-center justify-center gap-1.5 py-2 rounded-md transition-colors ${
+                        tab === "server" ? "bg-[#27292c] text-emerald-400" : "text-zinc-400 hover:text-zinc-200"
+                    }`}
+                >
+                    <Server className="w-3.5 h-3.5" />
+                    <span>Server Mode</span>
+                </button>
+            </div>
 
-                <div>
-                    <label htmlFor="sync-server-token" className="block text-[11px] font-semibold text-zinc-400 uppercase mb-1.5">
-                        Bearer Token (optional)
-                    </label>
-                    <input
-                        id="sync-server-token"
-                        type="password"
-                        value={token}
-                        onChange={(e) => setToken(e.target.value)}
-                        placeholder="Leave empty if server has no token"
-                        className="w-full px-3 py-2 bg-[#16171a] border border-[#33353a] rounded-lg text-sm text-zinc-100 placeholder-zinc-500 focus:outline-none focus:border-[#4c8aec]"
-                    />
-                </div>
-
-                <label className="flex items-center justify-between px-3 py-2 rounded-lg bg-[#16171a] border border-[#33353a] cursor-pointer">
-                    <span className="text-zinc-200">Enable sync for Synced scripts</span>
-                    <input
-                        type="checkbox"
-                        checked={enabled}
-                        onChange={(e) => setEnabled(e.target.checked)}
-                        className="accent-[#4c8aec] w-4 h-4"
-                    />
-                </label>
-
-                <p className="text-[11px] text-zinc-500">
-                    Scripts set to Personal (Local only) never leave this device and are ignored by sync.
-                </p>
-
-                {status && (
-                    <div
-                        role="status"
-                        className={`flex items-center gap-2 px-3 py-2 rounded-lg border text-[11px] ${
-                            status.kind === "ok"
-                                ? "bg-emerald-950/40 border-emerald-800/60 text-emerald-300"
-                                : "bg-red-950/40 border-red-800/60 text-red-300"
-                        }`}
-                    >
-                        {status.kind === "ok" ? <CheckCircle2 className="w-3.5 h-3.5 shrink-0" /> : <AlertCircle className="w-3.5 h-3.5 shrink-0" />}
-                        <span>{status.text}</span>
+            {tab === "local" ? (
+                <div className="space-y-4 text-xs">
+                    <div className="p-3 rounded-lg bg-[#16171a] border border-[#33353a] space-y-1">
+                        <div className="font-medium text-zinc-200">On-Device Storage</div>
+                        <p className="text-[11px] text-zinc-400 leading-relaxed">
+                            Scripts stay strictly on this device with zero network dependency.
+                        </p>
                     </div>
-                )}
 
-                <div className="flex items-center justify-between gap-2 pt-3 border-t border-[#33353a]">
-                    <button
-                        type="button"
-                        onClick={handleDisconnect}
-                        disabled={busy || (!url && !enabled)}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-[#27292c] disabled:opacity-40"
-                    >
-                        <Unplug className="w-3.5 h-3.5" />
-                        Clear
-                    </button>
+                    <div>
+                        <label htmlFor="local-writer-name" className="block text-[11px] font-semibold text-zinc-400 uppercase mb-1.5">
+                            Local Writer Name
+                        </label>
+                        <input
+                            id="local-writer-name"
+                            type="text"
+                            value={localNameInput}
+                            onChange={(e) => setLocalNameInput(e.target.value)}
+                            className="w-full px-3 py-2 bg-[#16171a] border border-[#33353a] rounded-lg text-sm text-zinc-100 focus:outline-none focus:border-[#4c8aec]"
+                        />
+                    </div>
 
-                    <div className="flex items-center gap-2">
-                        <button
-                            type="button"
-                            onClick={() => void handleTest()}
-                            disabled={busy || !url.trim()}
-                            className="px-3 py-1.5 rounded-lg bg-[#27292c] hover:bg-[#32353a] border border-[#33353a] text-zinc-200 disabled:opacity-40"
+                    {status && (
+                        <div
+                            role="status"
+                            className={`flex items-center gap-2 px-3 py-2 rounded-lg border text-[11px] ${
+                                status.kind === "ok"
+                                    ? "bg-emerald-950/40 border-emerald-800/60 text-emerald-300"
+                                    : "bg-red-950/40 border-red-800/60 text-red-300"
+                            }`}
                         >
-                            Test
-                        </button>
+                            {status.kind === "ok" ? (
+                                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                            ) : (
+                                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                            )}
+                            <span>{status.text}</span>
+                        </div>
+                    )}
+
+                    <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#33353a]">
+                        {isServerMode ? (
+                            <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => void handleSwitchToLocal()}
+                                className="px-3.5 py-1.5 rounded-lg bg-[#2f6fd6] hover:bg-[#2a68d0] text-white font-semibold disabled:opacity-40"
+                            >
+                                Switch to Local Mode
+                            </button>
+                        ) : (
+                            <button
+                                type="button"
+                                disabled={busy}
+                                onClick={handleSaveLocal}
+                                className="px-3.5 py-1.5 rounded-lg bg-[#2f6fd6] hover:bg-[#2a68d0] text-white font-semibold disabled:opacity-40"
+                            >
+                                Save
+                            </button>
+                        )}
+                    </div>
+                </div>
+            ) : isServerMode && user ? (
+                <div className="space-y-3.5 text-xs">
+                    <div className="p-3 rounded-lg bg-[#16171a] border border-[#33353a] space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                            <div className="min-w-0">
+                                <div className="text-sm font-semibold text-zinc-100 truncate">
+                                    {user.displayName || user.username}
+                                </div>
+                                <div className="text-[11px] text-zinc-400 font-mono truncate">
+                                    @{user.username} - {user.role}
+                                </div>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={handleOpenPortal}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#27292c] hover:bg-[#32353a] border border-[#33353a] text-[11px] text-zinc-200 shrink-0"
+                            >
+                                <ExternalLink className="w-3 h-3" />
+                                <span>Portal</span>
+                            </button>
+                        </div>
+                        <div className="text-[11px] text-zinc-500 font-mono truncate">{auth.serverUrl}</div>
+                        <div className="text-[11px] text-emerald-400 font-mono">{syncStatus.message}</div>
+                    </div>
+
+                    {localCount > 0 && (
+                        <div className="p-3 rounded-lg bg-[#16171a] border border-[#33353a] space-y-2">
+                            <div className="font-medium text-zinc-200">
+                                Local-only scripts on this device ({localCount})
+                            </div>
+                            <p className="text-[11px] text-zinc-400">
+                                Personal scripts remain local until you upload or move them into your server space.
+                            </p>
+                            <div className="flex flex-wrap items-center gap-2 pt-1">
+                                <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => void handlePushAllLocal(true)}
+                                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#27292c] hover:bg-[#32353a] border border-[#33353a] text-zinc-200 disabled:opacity-40"
+                                >
+                                    <CloudUpload className="w-3.5 h-3.5 text-[#60a5fa]" />
+                                    <span>Move All to Server</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => void handlePushAllLocal(false)}
+                                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#27292c] hover:bg-[#32353a] border border-[#33353a] text-zinc-200 disabled:opacity-40"
+                                >
+                                    <Copy className="w-3.5 h-3.5 text-zinc-400" />
+                                    <span>Upload Copies</span>
+                                </button>
+                            </div>
+                        </div>
+                    )}
+
+                    {status && (
+                        <div
+                            role="status"
+                            className={`flex items-center gap-2 px-3 py-2 rounded-lg border text-[11px] ${
+                                status.kind === "ok"
+                                    ? "bg-emerald-950/40 border-emerald-800/60 text-emerald-300"
+                                    : "bg-red-950/40 border-red-800/60 text-red-300"
+                            }`}
+                        >
+                            {status.kind === "ok" ? (
+                                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                            ) : (
+                                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                            )}
+                            <span>{status.text}</span>
+                        </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[#33353a]">
                         <button
                             type="button"
+                            disabled={busy}
+                            onClick={() => void handleSwitchToLocal()}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-rose-400 hover:text-rose-300 hover:bg-rose-500/10 disabled:opacity-40"
+                        >
+                            <LogOut className="w-3.5 h-3.5" />
+                            <span>Sign Out</span>
+                        </button>
+
+                        <button
+                            type="button"
+                            disabled={busy}
                             onClick={() => void handleSyncNow()}
-                            disabled={busy || !url.trim()}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#27292c] hover:bg-[#32353a] border border-[#33353a] text-zinc-200 disabled:opacity-40"
+                            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#2f6fd6] hover:bg-[#2a68d0] text-white font-semibold disabled:opacity-40"
                         >
                             <RefreshCw className={`w-3.5 h-3.5 ${busy ? "animate-spin" : ""}`} />
-                            Sync
-                        </button>
-                        <button
-                            type="button"
-                            onClick={() => void handleSave()}
-                            disabled={busy}
-                            className="px-3.5 py-1.5 rounded-lg bg-[#2f6fd6] hover:bg-[#2a68d0] text-white font-semibold disabled:opacity-40"
-                        >
-                            Save
+                            <span>Sync Now</span>
                         </button>
                     </div>
                 </div>
-            </div>
+            ) : (
+                <form onSubmit={(e) => void handleSubmitServerAuth(e)} className="space-y-3 text-xs">
+                    <div>
+                        <label htmlFor="sync-server-url" className="block text-[11px] font-semibold text-zinc-400 uppercase mb-1.5">
+                            Server URL
+                        </label>
+                        <div className="flex items-center gap-2">
+                            <input
+                                id="sync-server-url"
+                                type="url"
+                                required
+                                value={serverUrl}
+                                onChange={(e) => setServerUrl(e.target.value)}
+                                className="flex-1 min-w-0 px-3 py-2 bg-[#16171a] border border-[#33353a] rounded-lg text-sm text-zinc-100 focus:outline-none focus:border-[#4c8aec]"
+                            />
+                            <button
+                                type="button"
+                                onClick={() => void handleCheckServer()}
+                                disabled={busy || !serverUrl.trim()}
+                                className="px-3 py-2 rounded-lg bg-[#27292c] hover:bg-[#32353a] border border-[#33353a] text-zinc-200 disabled:opacity-40 shrink-0"
+                            >
+                                Check
+                            </button>
+                        </div>
+                    </div>
+
+                    <div>
+                        <label htmlFor="sync-username" className="block text-[11px] font-semibold text-zinc-400 uppercase mb-1.5">
+                            Username
+                        </label>
+                        <input
+                            id="sync-username"
+                            type="text"
+                            required
+                            autoComplete="username"
+                            value={username}
+                            onChange={(e) => setUsername(e.target.value)}
+                            className="w-full px-3 py-2 bg-[#16171a] border border-[#33353a] rounded-lg text-sm text-zinc-100 focus:outline-none focus:border-[#4c8aec]"
+                        />
+                    </div>
+
+                    {setupRequired && (
+                        <div>
+                            <label htmlFor="sync-display-name" className="block text-[11px] font-semibold text-zinc-400 uppercase mb-1.5">
+                                Display Name
+                            </label>
+                            <input
+                                id="sync-display-name"
+                                type="text"
+                                value={displayName}
+                                onChange={(e) => setDisplayName(e.target.value)}
+                                className="w-full px-3 py-2 bg-[#16171a] border border-[#33353a] rounded-lg text-sm text-zinc-100 focus:outline-none focus:border-[#4c8aec]"
+                            />
+                        </div>
+                    )}
+
+                    <div>
+                        <label htmlFor="sync-password" className="block text-[11px] font-semibold text-zinc-400 uppercase mb-1.5">
+                            Password
+                        </label>
+                        <input
+                            id="sync-password"
+                            type="password"
+                            required
+                            autoComplete={setupRequired ? "new-password" : "current-password"}
+                            value={password}
+                            onChange={(e) => setPassword(e.target.value)}
+                            className="w-full px-3 py-2 bg-[#16171a] border border-[#33353a] rounded-lg text-sm text-zinc-100 focus:outline-none focus:border-[#4c8aec]"
+                        />
+                    </div>
+
+                    {setupRequired && (
+                        <div>
+                            <label htmlFor="sync-password-confirm" className="block text-[11px] font-semibold text-zinc-400 uppercase mb-1.5">
+                                Confirm Password
+                            </label>
+                            <input
+                                id="sync-password-confirm"
+                                type="password"
+                                required
+                                autoComplete="new-password"
+                                value={confirmPassword}
+                                onChange={(e) => setConfirmPassword(e.target.value)}
+                                className="w-full px-3 py-2 bg-[#16171a] border border-[#33353a] rounded-lg text-sm text-zinc-100 focus:outline-none focus:border-[#4c8aec]"
+                            />
+                        </div>
+                    )}
+
+                    {status && (
+                        <div
+                            role="status"
+                            className={`flex items-center gap-2 px-3 py-2 rounded-lg border text-[11px] ${
+                                status.kind === "ok"
+                                    ? "bg-emerald-950/40 border-emerald-800/60 text-emerald-300"
+                                    : "bg-red-950/40 border-red-800/60 text-red-300"
+                            }`}
+                        >
+                            {status.kind === "ok" ? (
+                                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                            ) : (
+                                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                            )}
+                            <span>{status.text}</span>
+                        </div>
+                    )}
+
+                    <div className="flex items-center justify-between gap-2 pt-3 border-t border-[#33353a]">
+                        <button
+                            type="button"
+                            onClick={() => {
+                                if (serverUrl.trim()) {
+                                    window.open(normalizeServerUrl(serverUrl), "_blank", "noopener,noreferrer");
+                                }
+                            }}
+                            disabled={!serverUrl.trim()}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-[#27292c] disabled:opacity-40"
+                        >
+                            <ExternalLink className="w-3.5 h-3.5" />
+                            <span>Open Portal</span>
+                        </button>
+
+                        <button
+                            type="submit"
+                            disabled={busy || !serverUrl.trim()}
+                            className="px-4 py-1.5 rounded-lg bg-[#2f6fd6] hover:bg-[#2a68d0] text-white font-semibold disabled:opacity-40"
+                        >
+                            {setupRequired ? "Create Admin & Sign In" : "Sign In"}
+                        </button>
+                    </div>
+                </form>
+            )}
         </Dialog>
     );
 }

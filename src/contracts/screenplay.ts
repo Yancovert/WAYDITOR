@@ -15,21 +15,6 @@ export interface CreateScreenplayShelfDto {
     name: string;
 }
 
-export interface ScreenplayCollaboratorDto {
-    id: string;
-    screenplayId: string;
-    userId: string;
-    user?: UserSummaryDto;
-    role: "editor" | "viewer";
-    invitedBy: string;
-    createdAt: string;
-}
-
-export interface AddScreenplayCollaboratorDto {
-    userId: string;
-    role?: "editor" | "viewer";
-}
-
 export interface ScreenplayVersionDto {
     id: string;
     screenplayId: string;
@@ -49,7 +34,12 @@ export interface CreateScreenplayVersionDto {
     sceneCount?: number;
 }
 
-export type ScreenplayScope = "local" | "studio";
+export type ScreenplayScope = "local" | "server";
+
+export function normalizeScreenplayScope(raw: unknown): ScreenplayScope {
+    if (raw === "server" || raw === "studio") return "server";
+    return "local";
+}
 
 export interface BeatCardDto {
     id: string;
@@ -74,7 +64,6 @@ export interface ScreenplaySummaryDto {
     scope?: ScreenplayScope;
     wordCount: number;
     sceneCount: number;
-    userRole?: "owner" | "editor" | "viewer";
     createdAt: string;
     updatedAt: string;
 }
@@ -92,8 +81,6 @@ export interface ScreenplayDto {
     scope?: ScreenplayScope;
     wordCount: number;
     sceneCount: number;
-    userRole?: "owner" | "editor" | "viewer";
-    collaborators?: ScreenplayCollaboratorDto[];
     createdAt: string;
     updatedAt: string;
 }

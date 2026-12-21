@@ -38,10 +38,9 @@ export function TitlePage({ data, onChange, isContinuous, theme = "dark", readOn
                     value={data.title}
                     readOnly={readOnly}
                     onChange={(e) => !readOnly && onChange({ title: e.target.value.toUpperCase() })}
-                    placeholder="UNTITLED SCREENPLAY"
                     aria-label="Title page: Title"
                     className={`w-full bg-transparent text-center font-bold text-2xl tracking-widest uppercase focus:outline-none focus-visible:outline-solid focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#4c8aec] rounded-sm border-none py-1 ${
-                        isLight ? "text-neutral-900 placeholder:text-neutral-500" : "text-[#e2e8f0] placeholder-zinc-400"
+                        isLight ? "text-neutral-900" : "text-[#e2e8f0]"
                     } ${readOnly ? "cursor-default" : ""}`}
                     style={{ fontFamily: "var(--courier-font)" }}
                 />
@@ -53,10 +52,9 @@ export function TitlePage({ data, onChange, isContinuous, theme = "dark", readOn
                     value={data.author}
                     readOnly={readOnly}
                     onChange={(e) => !readOnly && onChange({ author: e.target.value })}
-                    placeholder="Writer"
                     aria-label="Title page: Writer"
                     className={`w-full bg-transparent text-center text-sm font-semibold tracking-wider focus:outline-none focus-visible:outline-solid focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#4c8aec] rounded-sm border-none py-1 ${
-                        isLight ? "text-neutral-900 placeholder:text-neutral-500" : "text-[#e2e8f0] placeholder-zinc-400"
+                        isLight ? "text-neutral-900" : "text-[#e2e8f0]"
                     } ${readOnly ? "cursor-default" : ""}`}
                     style={{ fontFamily: "var(--courier-font)" }}
                 />
@@ -66,10 +64,9 @@ export function TitlePage({ data, onChange, isContinuous, theme = "dark", readOn
                     value={data.basedOn || ""}
                     readOnly={readOnly}
                     onChange={(e) => !readOnly && onChange({ basedOn: e.target.value })}
-                    placeholder="Based on / Tagline (optional)"
                     aria-label="Title page: Based on"
                     className={`w-full bg-transparent text-center text-xs focus:outline-none focus-visible:outline-solid focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#4c8aec] rounded-sm border-none py-1 ${
-                        isLight ? "text-neutral-600 placeholder:text-neutral-500" : "text-zinc-400 placeholder-zinc-400"
+                        isLight ? "text-neutral-600" : "text-zinc-400"
                     } ${readOnly ? "cursor-default" : ""}`}
                     style={{ fontFamily: "var(--courier-font)" }}
                 />
@@ -80,10 +77,9 @@ export function TitlePage({ data, onChange, isContinuous, theme = "dark", readOn
                         value={data.epigraph || ""}
                         readOnly={readOnly}
                         onChange={(e) => !readOnly && onChange({ epigraph: e.target.value })}
-                        placeholder="Epigraph page line (optional - printed alone before page 2)"
                         aria-label="Title page: Epigraph"
                         className={`w-full max-w-md mx-auto bg-transparent text-center text-[11px] italic focus:outline-none focus-visible:outline-solid focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#4c8aec] rounded-sm border-none py-1 ${
-                            isLight ? "text-neutral-600 placeholder:text-neutral-400" : "text-zinc-400 placeholder-zinc-500"
+                            isLight ? "text-neutral-600" : "text-zinc-400"
                         } ${readOnly ? "cursor-default" : ""}`}
                         style={{ fontFamily: "var(--courier-font)" }}
                     />
@@ -101,10 +97,9 @@ export function TitlePage({ data, onChange, isContinuous, theme = "dark", readOn
                         value={data.contact || ""}
                         readOnly={readOnly}
                         onChange={(e) => !readOnly && onChange({ contact: e.target.value })}
-                        placeholder="Contact"
                         aria-label="Title page: Contact"
                         className={`w-full bg-transparent resize-none focus:outline-none focus-visible:outline-solid focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#4c8aec] rounded-sm border-none p-0 text-[11px] ${
-                            isLight ? "text-neutral-700 placeholder:text-neutral-500" : "text-zinc-300 placeholder-zinc-400"
+                            isLight ? "text-neutral-700" : "text-zinc-300"
                         } ${readOnly ? "cursor-default" : ""}`}
                         style={{ fontFamily: "var(--courier-font)" }}
                     />
@@ -116,10 +111,9 @@ export function TitlePage({ data, onChange, isContinuous, theme = "dark", readOn
                         value={data.draftInfo || ""}
                         readOnly={readOnly}
                         onChange={(e) => !readOnly && onChange({ draftInfo: e.target.value })}
-                        placeholder="Draft / Date"
                         aria-label="Title page: Draft or date"
                         className={`w-full bg-transparent text-right focus:outline-none focus-visible:outline-solid focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#4c8aec] rounded-sm border-none py-1 text-[11px] ${
-                            isLight ? "text-neutral-700 placeholder:text-neutral-500" : "text-zinc-300 placeholder-zinc-400"
+                            isLight ? "text-neutral-700" : "text-zinc-300"
                         } ${readOnly ? "cursor-default" : ""}`}
                         style={{ fontFamily: "var(--courier-font)" }}
                     />

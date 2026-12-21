@@ -19,7 +19,7 @@ jobs:
           node-version: "22"
           cache: npm
       - run: npm ci
-      - run: node --check server/index.mjs
+      - run: for f in server/*.mjs scripts/patch-android-insets.mjs; do node --check "$f"; done
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
@@ -103,6 +103,7 @@ jobs:
           if ! grep -q "android.permission.INTERNET" "$MANIFEST"; then
             sed -i 's|<application|<uses-permission android:name="android.permission.INTERNET" />\n    <application|' "$MANIFEST"
           fi
+          node scripts/patch-android-insets.mjs
       - name: Build Android APK
         run: |
           # debug-signed so the apk sideloads cleanly until a release keystore is configured

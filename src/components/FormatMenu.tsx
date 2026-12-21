@@ -45,7 +45,7 @@ export function FormatMenu({ prefs, onChange }: FormatMenuProps) {
             </button>
 
             {open && (
-                <div className="absolute right-0 top-8 z-50 w-64 bg-[#212326] border border-[#33353a] rounded-xl shadow-2xl p-3 space-y-3 text-xs text-zinc-200">
+                <div className="absolute right-0 top-8 z-50 w-64 max-w-[calc(100vw-2rem)] bg-[#212326] border border-[#33353a] rounded-xl shadow-2xl p-3 space-y-3 text-xs text-zinc-200">
                     <div>
                         <label htmlFor="wayditor-font-select" className="block text-[10px] font-mono uppercase tracking-wider text-zinc-400 mb-1">
                             Script font (offline)
