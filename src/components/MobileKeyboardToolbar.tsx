@@ -2,7 +2,7 @@
 
 import React from "react";
 import type { Editor } from "@tiptap/react";
-import { Clapperboard, User, Parentheses, MessageCircleMore, Video, MoreHorizontal } from "lucide-react";
+import { Clapperboard, User, Parentheses, MessageCircleMore, Video, MoreHorizontal, Undo2, Redo2 } from "lucide-react";
 
 // custom running figure icon matching Arc Studio
 function RunningPersonIcon({ className = "w-3.5 h-3.5" }: { className?: string; "aria-hidden"?: boolean | "true" | "false" }) {
@@ -86,9 +86,30 @@ export function MobileKeyboardToolbar({ editor, isReadOnly = false, onOpenContex
     return (
         <aside
             aria-label="Screenplay element accessory bar"
-            className="no-print md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#16171a]/95 border-t border-[#33353a] backdrop-blur-md px-2 py-1.5 flex items-center gap-1.5 overflow-x-auto select-none shadow-2xl pb-[max(0.375rem,env(safe-area-inset-bottom))]"
+            className="no-print md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#16171a]/98 border-t border-[#33353a] backdrop-blur-md px-2 py-1.5 flex items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden select-none shadow-2xl pb-[max(0.375rem,env(safe-area-inset-bottom))]"
         >
             <div className="flex items-center gap-1 min-w-max">
+                <button
+                    type="button"
+                    onMouseDown={keepEditorFocus}
+                    onClick={() => editor.chain().focus().undo().run()}
+                    disabled={!editor.can().undo()}
+                    aria-label="Undo"
+                    className="flex items-center justify-center min-w-8 min-h-8 p-1.5 rounded text-zinc-300 hover:text-zinc-100 hover:bg-[#212326] disabled:opacity-30 transition-colors"
+                >
+                    <Undo2 className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+                <button
+                    type="button"
+                    onMouseDown={keepEditorFocus}
+                    onClick={() => editor.chain().focus().redo().run()}
+                    disabled={!editor.can().redo()}
+                    aria-label="Redo"
+                    className="flex items-center justify-center min-w-8 min-h-8 p-1.5 rounded text-zinc-300 hover:text-zinc-100 hover:bg-[#212326] disabled:opacity-30 transition-colors"
+                >
+                    <Redo2 className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+                <div className="w-px h-4 bg-[#33353a] mx-0.5 shrink-0" />
                 {MOBILE_ELEMENTS.map((elem) => {
                     const isActive = currentType === elem.targetNode;
                     const Icon = elem.icon;
@@ -104,7 +125,7 @@ export function MobileKeyboardToolbar({ editor, isReadOnly = false, onOpenContex
                                 // keep focus inside editor
                                 e.stopPropagation();
                             }}
-                            className={`flex items-center gap-1 min-h-6 px-2.5 py-1 rounded text-[11px] font-mono font-medium transition-colors ${
+                            className={`flex items-center gap-1 min-h-8 px-2.5 py-1 rounded text-[11px] font-mono font-medium transition-colors ${
                                 isActive
                                     ? "bg-[#25262a] text-[#60a5fa] border border-[#3e4044] shadow-sm font-semibold"
                                     : "text-zinc-400 hover:text-zinc-100 hover:bg-[#212326]"
@@ -122,7 +143,7 @@ export function MobileKeyboardToolbar({ editor, isReadOnly = false, onOpenContex
                     onClick={handleOpenMore}
                     aria-label="Formatting menu"
                     aria-haspopup="menu"
-                    className="p-1.5 min-w-6 min-h-6 rounded text-zinc-400 hover:text-zinc-100 hover:bg-[#212326] transition-colors"
+                    className="flex items-center justify-center p-1.5 min-w-8 min-h-8 rounded text-zinc-400 hover:text-zinc-100 hover:bg-[#212326] transition-colors"
                     title="Formatting Menu"
                 >
                     <MoreHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
