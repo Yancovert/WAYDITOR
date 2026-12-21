@@ -1,0 +1,68 @@
+name: CI and Release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - run: node --check server/index.mjs
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - name: Notify Discord on failure
+        if: failure() && env.DISCORD_WEBHOOK != ''
+        env:
+          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+        run: node scripts/notify.mjs "WAYDITOR CI failed" fail "Branch: ${{ github.ref_name }} | Commit: ${{ github.sha }}"
+      - name: Notify Discord on pass
+        if: success() && github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/') && env.DISCORD_WEBHOOK != ''
+        env:
+          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+        run: node scripts/notify.mjs "WAYDITOR checks passed" ok "typecheck, tests, build, server check green | ${{ github.ref_name }} (${{ github.sha }})"
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Tauri Linux deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm ci
+      - run: npx tauri build --no-bundle
+      - run: bash scripts/pack-release.sh
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            releases/wayditor-client-linux-x86_64-*.tar.gz
+            releases/wayditor-server-*.tar.gz
+            releases/SHA256SUMS.txt
+      - name: Notify Discord release
+        if: env.DISCORD_WEBHOOK != ''
+        env:
+          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+        run: node scripts/notify.mjs "WAYDITOR release ${{ github.ref_name }}" ok "Client + server tarballs published on GitHub Releases."

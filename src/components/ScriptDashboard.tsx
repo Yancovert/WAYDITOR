@@ -35,6 +35,8 @@ import {
 } from "lucide-react";
 import { parseFdx } from "@/editor/format/fdx";
 import { parseFountain } from "@/editor/format/fountain";
+import { SyncModal } from "@/components/SyncModal";
+import { loadSyncConfig, type SyncConfig } from "@/lib/sync";
 import { Dialog, useConfirm } from "@/components/Dialog";
 import { useMenuKeyboard } from "@/hooks/useMenuKeyboard";
 import { announce } from "@/lib/a11y";
@@ -96,6 +98,8 @@ export function ScriptDashboard() {
 
     // dialog & menu states
     const [isCreateOpen, setIsCreateOpen] = useState(false);
+    const [isSyncOpen, setIsSyncOpen] = useState(false);
+    const [syncConfig, setSyncConfig] = useState<SyncConfig>({ url: "", token: "", enabled: false });
     const [newTitle, setNewTitle] = useState("");
     const [newScope, setNewScope] = useState<"local" | "studio">("local");
     const [targetShelfIdForCreate, setTargetShelfIdForCreate] = useState<string>("");
@@ -219,6 +223,7 @@ export function ScriptDashboard() {
     };
 
     useEffect(() => {
+        setSyncConfig(loadSyncConfig());
         void refreshData();
     }, [user, isAdmin]);
 
@@ -721,19 +726,19 @@ export function ScriptDashboard() {
                             icon={ArrowUpRight}
                             onSelect={() => {
                                 void confirm({
-                                    title: "Move to Studio?",
-                                    message: "This marks the script ready to sync with a Studio server once connected. Personal-only privacy stops applying.",
-                                    confirmLabel: "Move to Studio"
+                                    title: "Enable sync for this script?",
+                                    message: "This moves the script out of Personal (Local only) so it syncs with your configured server endpoint.",
+                                    confirmLabel: "Enable Sync"
                                 }).then((ok) => {
                                     if (!ok) return;
                                     void ScriptApiClient.moveScriptToStudio(script.id).then(() => {
-                                        announce("Moved script to Studio scope");
+                                        announce("Script moved to Synced scope");
                                         return refreshData();
                                     });
                                 });
                             }}
                         >
-                            Move to Studio
+                            Enable Sync
                         </DashboardMenuItem>
                     )}
                 </>
@@ -879,10 +884,24 @@ export function ScriptDashboard() {
 
                     <div className="h-4 w-px bg-[#33353a]" />
 
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#25262a] border border-[#33353a] text-[10px] font-mono uppercase tracking-wider text-zinc-400">
-                        <Lock className="w-2.5 h-2.5 text-[#60a5fa]" />
-                        Offline
-                    </span>
+                    <button
+                        type="button"
+                        onClick={() => setIsSyncOpen(true)}
+                        title={syncConfig.enabled && syncConfig.url ? `Sync server: ${syncConfig.url}` : "Configure custom sync server"}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#25262a] hover:bg-[#2f3237] border border-[#33353a] text-[10px] font-mono uppercase tracking-wider text-zinc-300 transition-colors"
+                    >
+                        {syncConfig.enabled && syncConfig.url ? (
+                            <>
+                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                                Sync
+                            </>
+                        ) : (
+                            <>
+                                <Lock className="w-2.5 h-2.5 text-[#60a5fa]" />
+                                Offline
+                            </>
+                        )}
+                    </button>
                 </div>
 
                 <div className="flex items-center gap-2.5">
@@ -1675,19 +1694,24 @@ export function ScriptDashboard() {
                         <label htmlFor="dashboard-new-shelf" className="block text-xs font-semibold text-zinc-400 uppercase mb-1.5">
                             Shelf
                         </label>
-                        <select
-                            id="dashboard-new-shelf"
-                            value={targetShelfIdForCreate}
-                            onChange={(e) => setTargetShelfIdForCreate(e.target.value)}
-                            className="w-full px-3.5 py-2.5 bg-[#27292c] border border-[#33353a] rounded-lg text-sm text-zinc-200 focus:outline-none focus-visible:outline-solid focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#4c8aec] focus:border-[#4c8aec]"
-                        >
-                            <option value="">Unfiled (No shelf)</option>
-                            {shelves.map((s) => (
-                                <option key={s.id} value={s.id}>
-                                    {s.name}
+                        <div className="relative">
+                            <select
+                                id="dashboard-new-shelf"
+                                value={targetShelfIdForCreate}
+                                onChange={(e) => setTargetShelfIdForCreate(e.target.value)}
+                                className="w-full appearance-none pl-3.5 pr-9 py-2.5 bg-[#27292c] border border-[#33353a] rounded-lg text-sm text-zinc-100 focus:outline-none focus-visible:outline-solid focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#4c8aec] focus:border-[#4c8aec] cursor-pointer"
+                            >
+                                <option value="" className="bg-[#212326] text-zinc-100">
+                                    Unfiled (No shelf)
                                 </option>
-                            ))}
-                        </select>
+                                {shelves.map((s) => (
+                                    <option key={s.id} value={s.id} className="bg-[#212326] text-zinc-100">
+                                        {s.name}
+                                    </option>
+                                ))}
+                            </select>
+                            <ChevronDown className="w-4 h-4 text-zinc-400 pointer-events-none absolute right-3 top-1/2 -translate-y-1/2" />
+                        </div>
                     </div>
 
                     <div>
@@ -1710,13 +1734,13 @@ export function ScriptDashboard() {
                                     newScope === "studio" ? "bg-[#27292c] text-zinc-100" : "text-zinc-400 hover:text-zinc-200"
                                 }`}
                             >
-                                Studio (Sync ready)
+                                Synced
                             </button>
                         </div>
-                        <p className="text-[11px] text-zinc-500 mt-1">
+                        <p className="text-[11px] text-zinc-500 mt-1.5">
                             {newScope === "local"
                                 ? "Kept strictly on this device - never sent to any server."
-                                : "Marked ready for future cloud or Project Stairway sync."}
+                                : "Syncs with your custom server URL in Sync settings."}
                         </p>
                     </div>
 
@@ -1984,6 +2008,13 @@ export function ScriptDashboard() {
                 </form>
             </Dialog>
             {/* Invite Registered User Modal */}
+            <SyncModal
+                open={isSyncOpen}
+                onClose={() => setIsSyncOpen(false)}
+                onConfigChange={setSyncConfig}
+                onSynced={() => void refreshData()}
+            />
+
             <InviteUserModal
                 isOpen={isInviteModalOpen}
                 onClose={() => setIsInviteModalOpen(false)}

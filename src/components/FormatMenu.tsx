@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState, useRef, useEffect } from "react";
-import { SlidersHorizontal } from "lucide-react";
+import { SlidersHorizontal, ChevronDown } from "lucide-react";
 import { SCRIPT_FONTS, type EditorPrefs, type PaperSize, type ScriptFontId } from "@/lib/prefs";
 
 interface FormatMenuProps {
@@ -50,18 +50,21 @@ export function FormatMenu({ prefs, onChange }: FormatMenuProps) {
                         <label htmlFor="wayditor-font-select" className="block text-[10px] font-mono uppercase tracking-wider text-zinc-400 mb-1">
                             Script font (offline)
                         </label>
-                        <select
-                            id="wayditor-font-select"
-                            value={prefs.scriptFont}
-                            onChange={(e) => onChange({ scriptFont: e.target.value as ScriptFontId })}
-                            className="w-full px-2 py-1.5 bg-[#16171a] border border-[#33353a] rounded-lg text-xs text-zinc-100 focus:outline-none focus:border-[#4c8aec]"
-                        >
-                            {SCRIPT_FONTS.map((f) => (
-                                <option key={f.id} value={f.id}>
-                                    {f.label}
-                                </option>
-                            ))}
-                        </select>
+                        <div className="relative">
+                            <select
+                                id="wayditor-font-select"
+                                value={prefs.scriptFont}
+                                onChange={(e) => onChange({ scriptFont: e.target.value as ScriptFontId })}
+                                className="w-full appearance-none pl-2.5 pr-7 py-1.5 bg-[#16171a] border border-[#33353a] rounded-lg text-xs text-zinc-100 focus:outline-none focus:border-[#4c8aec] cursor-pointer"
+                            >
+                                {SCRIPT_FONTS.map((f) => (
+                                    <option key={f.id} value={f.id} className="bg-[#16171a] text-zinc-100">
+                                        {f.label}
+                                    </option>
+                                ))}
+                            </select>
+                            <ChevronDown className="w-3.5 h-3.5 text-zinc-400 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" />
+                        </div>
                     </div>
 
                     <div>

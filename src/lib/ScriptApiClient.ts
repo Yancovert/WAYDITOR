@@ -13,8 +13,10 @@ import type {
     UpdateScreenplayDto
 } from "@/contracts/screenplay";
 
+import { loadSyncConfig, syncHeaders } from "@/lib/sync";
+
 // hard isolation: personal scripts live in a separate device-only store key
-// and never emit sync events or hit remote endpoints when ported to stairway
+// and never emit sync events or hit remote endpoints
 const STORE_KEY = "wayditor_store_v1";
 const PERSONAL_KEY = "wayditor_personal_store_v1";
 const LOCAL_USER = { id: "local-writer", username: "Lemniscate55", avatarUrl: null };
@@ -276,9 +278,65 @@ export const ScriptApiClient = {
         return this.duplicateScript(id, "local");
     },
 
-    // explicit one-way promotion hook; when ported to stairway this uploads to the api
+    // explicit one-way promotion into synced scope
     async moveScriptToStudio(id: string): Promise<ScreenplayDto> {
-        return this.updateScript(id, { scope: "studio" });
+        const updated = await this.updateScript(id, { scope: "studio" });
+        void this.pushScriptIfSynced(updated);
+        return updated;
+    },
+
+    async pushScriptIfSynced(script: ScreenplayDto): Promise<void> {
+        if ((script.scope ?? "local") !== "studio") return;
+        const cfg = loadSyncConfig();
+        if (!cfg.enabled || !cfg.url) return;
+        await fetch(`${cfg.url}/api/scripts`, {
+            method: "POST",
+            headers: syncHeaders(cfg),
+            body: JSON.stringify(script)
+        }).catch(() => undefined);
+    },
+
+    async syncWithServer(): Promise<number> {
+        const cfg = loadSyncConfig();
+        if (!cfg.enabled || !cfg.url) throw new Error("No sync server configured.");
+        const store = await readStore();
+        const headers = syncHeaders(cfg);
+
+        const remoteRes = await fetch(`${cfg.url}/api/scripts?full=1`, { headers });
+        if (!remoteRes.ok) throw new Error(`Sync fetch failed (HTTP ${remoteRes.status}).`);
+        const remoteScripts = (await remoteRes.json()) as ScreenplayDto[];
+        const remoteMap = new Map(remoteScripts.map((s) => [s.id, s]));
+
+        let syncedCount = 0;
+        // only push/merge scripts marked synced; personal local scripts never leave device
+        for (let i = 0; i < store.scripts.length; i++) {
+            const local = store.scripts[i]!;
+            if ((local.scope ?? "local") !== "studio") continue;
+            const remote = remoteMap.get(local.id);
+            if (!remote || new Date(local.updatedAt).getTime() >= new Date(remote.updatedAt).getTime()) {
+                const pushRes = await fetch(`${cfg.url}/api/scripts`, {
+                    method: "POST",
+                    headers,
+                    body: JSON.stringify(local)
+                });
+                if (!pushRes.ok) throw new Error(`Push failed for "${local.title}" (HTTP ${pushRes.status}).`);
+                syncedCount++;
+            } else {
+                store.scripts[i] = { ...remote, scope: "studio" };
+                syncedCount++;
+            }
+            remoteMap.delete(local.id);
+        }
+
+        // pull new remote scripts that do not exist locally
+        for (const remote of remoteMap.values()) {
+            store.scripts.push({ ...remote, scope: "studio" });
+            store.versions[remote.id] = store.versions[remote.id] ?? [];
+            syncedCount++;
+        }
+
+        await writeStore(store);
+        return syncedCount;
     },
 
     async listVersions(scriptId: string): Promise<ScreenplayVersionDto[]> {
