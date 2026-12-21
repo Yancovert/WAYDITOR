@@ -4,6 +4,7 @@ import React, { useState, useEffect } from "react";
 import { Plus, Trash2, CornerDownLeft, Layers, Bookmark, ArrowLeft, ArrowRight, Check, Film } from "lucide-react";
 import { useConfirm } from "@/components/Dialog";
 import { announce } from "@/lib/a11y";
+import { ScriptApiClient } from "@/lib/ScriptApiClient";
 
 export interface BeatCard {
     id: string;
@@ -61,6 +62,7 @@ export function BeatBoard({ scriptId, onInsertBeatToScript, sceneHeadings = [] }
         setColumns((prev) => {
             const resolved = typeof newCols === "function" ? newCols(prev) : newCols;
             saveBeatBoard(scriptId, resolved);
+            void ScriptApiClient.syncBeatBoardIfSynced(scriptId, resolved);
             return resolved;
         });
     };

@@ -51,6 +51,19 @@ export interface CreateScreenplayVersionDto {
 
 export type ScreenplayScope = "local" | "studio";
 
+export interface BeatCardDto {
+    id: string;
+    title: string;
+    synopsis: string;
+    sceneHeading?: string;
+}
+
+export interface BeatColumnDto {
+    id: string;
+    title: string;
+    cards: BeatCardDto[];
+}
+
 export interface ScreenplaySummaryDto {
     id: string;
     ownerId: string;
@@ -73,6 +86,7 @@ export interface ScreenplayDto {
     title: string;
     content: Record<string, any> | any[];
     titlePage: Record<string, any> | null;
+    beatBoard?: BeatColumnDto[] | null;
     shelfId: string | null;
     category: string | null;
     scope?: ScreenplayScope;
@@ -88,6 +102,7 @@ export interface CreateScreenplayDto {
     title?: string;
     content?: Record<string, any> | any[];
     titlePage?: Record<string, any> | null;
+    beatBoard?: BeatColumnDto[] | null;
     shelfId?: string | null;
     category?: string | null;
     scope?: ScreenplayScope;
@@ -99,6 +114,7 @@ export interface UpdateScreenplayDto {
     title?: string;
     content?: Record<string, any> | any[];
     titlePage?: Record<string, any> | null;
+    beatBoard?: BeatColumnDto[] | null;
     shelfId?: string | null;
     category?: string | null;
     scope?: ScreenplayScope;
