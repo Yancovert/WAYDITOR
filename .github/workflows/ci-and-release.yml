@@ -62,6 +62,42 @@ jobs:
           path: releases/*.tar.gz
           if-no-files-found: error
 
+  release-windows:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: verify
+    runs-on: windows-latest
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm ci
+      - name: Build Windows NSIS installer
+        shell: pwsh
+        run: |
+          $winCfg = Join-Path $env:RUNNER_TEMP "tauri-win.json"
+          '{"bundle":{"targets":["nsis"]}}' | Set-Content -Encoding utf8NoBOM -Path $winCfg
+          npx tauri build --ci --bundles nsis --config $winCfg
+          $setup = Get-ChildItem -Path "src-tauri/target/release/bundle/nsis" -Filter "*-setup.exe" | Select-Object -First 1
+          if (-not $setup) {
+            Write-Error "no NSIS setup exe found under src-tauri/target/release/bundle/nsis"
+            Get-ChildItem -Recurse "src-tauri/target/release/bundle" -ErrorAction SilentlyContinue
+            exit 1
+          }
+          New-Item -ItemType Directory -Force -Path "dist-windows" | Out-Null
+          $outName = "wayditor-client-windows-x86_64-setup-${{ github.ref_name }}.exe"
+          Copy-Item $setup.FullName (Join-Path "dist-windows" $outName)
+          Get-ChildItem "dist-windows"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: dist-windows/*.exe
+          if-no-files-found: error
+
   release-android:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: verify
@@ -126,7 +162,7 @@ jobs:
 
   publish-release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [release-linux, release-android]
+    needs: [release-linux, release-windows, release-android]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -142,7 +178,7 @@ jobs:
       - name: Generate checksums
         run: |
           cd releases
-          sha256sum *.tar.gz *.apk > SHA256SUMS.txt
+          sha256sum *.tar.gz *.exe *.apk > SHA256SUMS.txt
           ls -lh
           cat SHA256SUMS.txt
       - name: Publish GitHub Release
@@ -153,11 +189,11 @@ jobs:
         env:
           DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
         run: |
-          node scripts/notify.mjs "WAYDITOR release ${{ github.ref_name }}" ok "Linux client, Android arm64 APK (debug-signed), and server tarball published on GitHub Releases."
+          node scripts/notify.mjs "WAYDITOR release ${{ github.ref_name }}" ok "Linux client, Windows x64 installer (unsigned NSIS), Android arm64 APK (debug-signed), and server tarball published on GitHub Releases."
 
   notify-release-fail:
     if: failure() && startsWith(github.ref, 'refs/tags/v')
-    needs: [release-linux, release-android, publish-release]
+    needs: [release-linux, release-windows, release-android, publish-release]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
