@@ -1,6 +1,7 @@
 import { Extension, InputRule, markInputRule, markPasteRule } from "@tiptap/core";
 import Italic from "@tiptap/extension-italic";
 import type { Editor } from "@tiptap/react";
+import { applyCaseToSelection } from "./caseTransform";
 
 const starInputRegex = /(?:^|\s)(\*(?!\s+\*)((?:[^*]+))\*(?!\s+\*))$/;
 const starPasteRegex = /(?:^|\s)(\*(?!\s+\*)((?:[^*]+))\*(?!\s+\*))/g;
@@ -25,38 +26,13 @@ export const ScreenplayItalic = Italic.extend({
     }
 });
 
-// toggle case per text node inside selection without flattening multi-block selections or stripping marks
+// delegates to opendraft caseTransform so marks, block boundaries, and selection survive
 export function toggleSelectionCase(editor: Editor): boolean {
     const { state, view } = editor;
     const { from, to, empty } = state.selection;
     if (empty) return false;
-
-    const selectedText = state.doc.textBetween(from, to, " ");
-    if (!selectedText) return false;
-    const toLower = selectedText === selectedText.toUpperCase();
-
     const tr = state.tr;
-    const replacements: Array<{ from: number; to: number; text: string; marks: any }> = [];
-
-    state.doc.nodesBetween(from, to, (node, pos) => {
-        if (!node.isText || !node.text) return;
-        const start = Math.max(from, pos);
-        const end = Math.min(to, pos + node.text.length);
-        if (start >= end) return;
-        const slice = node.text.slice(start - pos, end - pos);
-        replacements.push({
-            from: start,
-            to: end,
-            text: toLower ? slice.toLowerCase() : slice.toUpperCase(),
-            marks: node.marks
-        });
-    });
-
-    for (let i = replacements.length - 1; i >= 0; i--) {
-        const rep = replacements[i]!;
-        tr.replaceWith(rep.from, rep.to, state.schema.text(rep.text, rep.marks));
-    }
-
+    if (!applyCaseToSelection(tr, from, to, "toggle")) return false;
     view.dispatch(tr);
     return true;
 }

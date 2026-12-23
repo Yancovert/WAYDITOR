@@ -4,6 +4,7 @@ import React, { useEffect, useRef, type RefObject } from "react";
 import type { Editor } from "@tiptap/react";
 import { Clapperboard, User, Parentheses, MessageCircleMore, Video } from "lucide-react";
 import { useMenuKeyboard } from "@/hooks/useMenuKeyboard";
+import { setBlockToType } from "@/editor/extensions/ScreenplayKeymap";
 
 // custom running figure icon matching Arc Studio
 function RunningPersonIcon({ className = "w-4 h-4" }: { className?: string; "aria-hidden"?: boolean | "true" | "false" }) {
@@ -102,9 +103,8 @@ export function ArcElementMenu({ editor, isOpen, onClose, position, align = "doc
     const modKey = isMac ? "⌘" : "Ctrl";
 
     const handleSelect = (targetNode: string) => {
-        const parent = editor.state.selection.$from.parent;
-        const attrs = parent?.type?.name === targetNode ? { ...parent.attrs } : {};
-        editor.chain().focus().setNode(targetNode, attrs).run();
+        setBlockToType(editor, targetNode);
+        editor.commands.focus();
         onClose();
     };
 

@@ -1,6 +1,6 @@
 {
     "name": "wayditor",
-    "version": "0.1.8",
+    "version": "0.1.9",
     "private": true,
     "license": "AGPL-3.0-only",
     "type": "module",
@@ -26,6 +26,7 @@
         "@tiptap/core": "^3.35.2",
         "@tiptap/extension-character-count": "^3.35.2",
         "@tiptap/extension-placeholder": "^3.35.2",
+        "@tiptap/extension-text-align": "^3.35.3",
         "@tiptap/pm": "^3.35.2",
         "@tiptap/react": "^3.35.2",
         "@tiptap/starter-kit": "^3.35.2",
