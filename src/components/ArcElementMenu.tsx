@@ -74,7 +74,7 @@ export function ArcElementMenu({ editor, isOpen, onClose, position, align = "doc
     useEffect(() => {
         if (!isOpen) return;
 
-        const handleOutsideClick = (e: MouseEvent) => {
+        const handleOutside = (e: PointerEvent) => {
             const target = e.target as Node;
             if (triggerRef?.current?.contains(target)) return;
             if (menuRef.current && !menuRef.current.contains(target)) {
@@ -82,11 +82,18 @@ export function ArcElementMenu({ editor, isOpen, onClose, position, align = "doc
             }
         };
 
-        window.addEventListener("mousedown", handleOutsideClick);
-        return () => {
-            window.removeEventListener("mousedown", handleOutsideClick);
+        const handleScroll = (e: Event) => {
+            if (menuRef.current && e.target instanceof Node && menuRef.current.contains(e.target)) return;
+            if (align === "context") onClose();
         };
-    }, [isOpen, onClose, triggerRef]);
+
+        window.addEventListener("pointerdown", handleOutside, true);
+        window.addEventListener("scroll", handleScroll, true);
+        return () => {
+            window.removeEventListener("pointerdown", handleOutside, true);
+            window.removeEventListener("scroll", handleScroll, true);
+        };
+    }, [isOpen, onClose, triggerRef, align]);
 
     if (!isOpen || !editor) return null;
 
@@ -95,17 +102,22 @@ export function ArcElementMenu({ editor, isOpen, onClose, position, align = "doc
     const modKey = isMac ? "⌘" : "Ctrl";
 
     const handleSelect = (targetNode: string) => {
-        editor.chain().focus().setNode(targetNode).run();
+        const parent = editor.state.selection.$from.parent;
+        const attrs = parent?.type?.name === targetNode ? { ...parent.attrs } : {};
+        editor.chain().focus().setNode(targetNode, attrs).run();
         onClose();
     };
+
+    const vpWidth = typeof window !== "undefined" ? (window.visualViewport?.width ?? window.innerWidth) : 1200;
+    const vpHeight = typeof window !== "undefined" ? (window.visualViewport?.height ?? window.innerHeight) : 800;
 
     // calculate position based on alignment mode
     const style: React.CSSProperties =
         align === "context" && position
             ? {
                   position: "fixed",
-                  left: Math.min(position.x, window.innerWidth - 240),
-                  top: Math.min(position.y, window.innerHeight - 300),
+                  left: Math.max(8, Math.min(position.x, vpWidth - 240)),
+                  top: Math.max(8, Math.min(position.y, vpHeight - 300)),
                   zIndex: 60
               }
             : align === "pill"
