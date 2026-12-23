@@ -224,7 +224,7 @@ export function ScreenplayToolbar({
                     {!isReadOnly && (
                         <div
                             className="flex items-center gap-1.5 px-1 py-0.5 text-zinc-400 font-mono text-[11px] select-none shrink-0"
-                            title={isSaving ? "Saving changes..." : "Saved to local storage"}
+                            title={isSaving ? "Saving changes..." : "Saved"}
                         >
                             {isSaving ? (
                                 <Loader2 className="w-3 h-3 animate-spin text-zinc-400 shrink-0" aria-hidden="true" />
@@ -394,14 +394,14 @@ export function ScreenplayToolbar({
                 {/* Formatting & Ergonomics (Offline Font, Paper Size, Zoom, Typewriter Scroll) */}
                 {prefs && onChangePrefs && <FormatMenu prefs={prefs} onChange={onChangePrefs} />}
 
-                {/* Page Theme Toggle (Light / Dark Pages) */}
+                {/* Page Theme Toggle on mobile only (desktop uses floating bottom dock) */}
                 {onTogglePageTheme && (
                     <button
                         type="button"
                         onClick={onTogglePageTheme}
                         aria-label="Light page theme"
                         aria-pressed={pageTheme === "light"}
-                        className={`p-1.5 min-w-7 min-h-7 md:min-w-0 md:min-h-0 flex items-center justify-center rounded-lg transition-colors ${
+                        className={`md:hidden p-1.5 min-w-7 min-h-7 flex items-center justify-center rounded-lg transition-colors ${
                             pageTheme === "light"
                                 ? "text-amber-400 bg-[#25262a] hover:bg-[#33353a]"
                                 : "text-zinc-400 hover:text-zinc-100 hover:bg-[#25262a]"
