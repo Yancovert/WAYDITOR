@@ -549,6 +549,9 @@
 .ProseMirror {
     outline: none;
     min-height: 500px;
+    -webkit-user-select: text;
+    user-select: text;
+    -webkit-touch-callout: default;
 }
 
 .ProseMirror p.is-editor-empty:first-child::before {

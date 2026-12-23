@@ -862,12 +862,12 @@ function ScreenplayEditorContent() {
         if (!editor || !prefs.typewriterScroll) return;
         let rafId: number | null = null;
         const syncScroll = () => {
-            if (isComposingRef.current) return;
+            if (isComposingRef.current || !editor.state.selection.empty) return;
             if (rafId !== null) cancelAnimationFrame(rafId);
             rafId = requestAnimationFrame(() => {
                 rafId = null;
                 const scroller = scrollRef.current;
-                if (!scroller || !editor.isFocused || isComposingRef.current) return;
+                if (!scroller || !editor.isFocused || isComposingRef.current || !editor.state.selection.empty) return;
                 try {
                     const coords = editor.view.coordsAtPos(editor.state.selection.head);
                     const rect = scroller.getBoundingClientRect();
@@ -2052,9 +2052,10 @@ function ScreenplayEditorContent() {
                                 id="main"
                                 tabIndex={-1}
                                 onContextMenu={(e) => {
-                                    // allow native context menu inside editor so spellcheck, extensions, and Grammarly show suggestions
-                                    const isInsideEditor = (e.target as HTMLElement)?.closest(".ProseMirror");
-                                    if (isInsideEditor) {
+                                    // allow native context menu inside editor / touch sheets so OS Copy/Select All and spellcheck work
+                                    const target = e.target as HTMLElement | null;
+                                    const isTouch = window.matchMedia("(pointer: coarse)").matches;
+                                    if (target?.closest(".ProseMirror") || (isTouch && target?.closest(".screenplay-page-sheet, .screenplay-continuous-mode"))) {
                                         return;
                                     }
                                     e.preventDefault();
@@ -2062,7 +2063,8 @@ function ScreenplayEditorContent() {
                                     setIsContextMenuOpen(true);
                                 }}
                                 onScroll={() => {
-                                    // notify window and document of scroll so extensions (Grammarly, QuillBot, LanguageTool) update their overlay and card positions
+                                    // skip synthetic scroll events on touch so Android/iOS selection handles stay anchored
+                                    if (window.matchMedia("(pointer: coarse)").matches) return;
                                     window.dispatchEvent(new Event("scroll"));
                                     document.dispatchEvent(new Event("scroll"));
                                 }}
@@ -2336,9 +2338,10 @@ function ScreenplayEditorContent() {
                             }}
                             onDrop={handleDrop}
                             onContextMenu={(e) => {
-                                // allow native context menu inside editor so spellcheck, extensions, and Grammarly show suggestions
-                                const isInsideEditor = (e.target as HTMLElement)?.closest(".ProseMirror");
-                                if (isInsideEditor) {
+                                // allow native context menu inside editor / touch sheets so OS Copy/Select All and spellcheck work
+                                const target = e.target as HTMLElement | null;
+                                const isTouch = window.matchMedia("(pointer: coarse)").matches;
+                                if (target?.closest(".ProseMirror") || (isTouch && target?.closest(".screenplay-page-sheet, .screenplay-continuous-mode"))) {
                                     return;
                                 }
                                 e.preventDefault();
@@ -2346,7 +2349,8 @@ function ScreenplayEditorContent() {
                                 setIsContextMenuOpen(true);
                             }}
                             onScroll={() => {
-                                // notify window and document of scroll so extensions (Grammarly, QuillBot, LanguageTool) update their overlay and card positions
+                                // skip synthetic scroll events on touch so Android/iOS selection handles stay anchored
+                                if (window.matchMedia("(pointer: coarse)").matches) return;
                                 window.dispatchEvent(new Event("scroll"));
                                 document.dispatchEvent(new Event("scroll"));
                             }}
