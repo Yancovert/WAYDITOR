@@ -1967,6 +1967,7 @@ export function ScriptDashboard() {
                     </div>
                 </form>
             </Dialog>
+            {confirmDialog}
             <BuildFooter
                 syncLabel={
                     isServerMode
