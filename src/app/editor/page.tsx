@@ -8,14 +8,28 @@ import { Selection, TextSelection } from "@tiptap/pm/state";
 import StarterKit from "@tiptap/starter-kit";
 import Placeholder from "@tiptap/extension-placeholder";
 import CharacterCount from "@tiptap/extension-character-count";
+import TextAlign from "@tiptap/extension-text-align";
 
 import { SceneHeading, Action, Character, Dialogue, Parenthetical, Transition, Shot, ScriptImage, PageBreak } from "@/editor/nodes";
 import { UnderlineMark, HighlightMark } from "@/editor/marks";
-import { ScreenplayKeymap } from "@/editor/extensions/ScreenplayKeymap";
+import { ScreenplayKeymap, setBlockToType } from "@/editor/extensions/ScreenplayKeymap";
 import { ScreenplayPagination } from "@/editor/extensions/ScreenplayPagination";
 import { HardBreakLeafText } from "@/editor/extensions/HardBreakLeafText";
 import { ScreenplayTypingEnhancements, ScreenplayItalic } from "@/editor/extensions/ScreenplayTypingEnhancements";
-import { extractScriptContext, stripScenePrefix, COMMON_PREFIXES, COMMON_TIMES, COMMON_TRANSITIONS, COMMON_SHOTS } from "@/editor/extensions/suggestions";
+import { AutoParentheses } from "@/editor/extensions/autoParentheses";
+import { SceneNumbers } from "@/editor/extensions/SceneNumbers";
+import {
+    buildScriptIndex,
+    collectScriptBlocks,
+    emptyScriptIndex,
+    isLocalSmartTypeUpdate,
+    isNonLatinComposition,
+    smartTypeKeyAction,
+    smartTypeMove,
+    suggestSmartType,
+    type ScriptIndex
+} from "@/editor/extensions/smartType";
+import { extractScriptContext, COMMON_PREFIXES } from "@/editor/extensions/suggestions";
 import { exportToFdx, parseFdx } from "@/editor/format/fdx";
 import { exportToFountain, parseFountain } from "@/editor/format/fountain";
 import { downloadPdfWithFonts } from "@/editor/format/pdf";
@@ -38,6 +52,7 @@ import { VersionHistoryDrawer, type VersionSnapshot } from "@/components/Version
 import { TitlePage, type TitlePageData } from "@/components/TitlePage";
 import { InsertImageDialog } from "@/components/InsertImageDialog";
 import { MobileKeyboardToolbar } from "@/components/MobileKeyboardToolbar";
+import { MobileFormatRail } from "@/components/MobileFormatRail";
 import { AuthProvider, useWayditorAuth } from "@/components/AuthProvider";
 import {
     LEGACY_STASH_STORAGE_KEY,
@@ -213,7 +228,7 @@ function ScreenplayEditorContent() {
 
     const [isMarginModeOpen, setIsMarginModeOpen] = useState(false);
     const [elementFormatting, setElementFormatting] = useState<Record<string, MarginSettings>>({
-        sceneHeading: { left: 0, width: 6.0, right: 0, alignment: "left", spacingBefore: 1.5 },
+        sceneHeading: { left: 0, width: 6.0, right: 0, alignment: "left", spacingBefore: 2 },
         action: { left: 0, width: 6.0, right: 0, alignment: "left", spacingBefore: 0.75 },
         character: { left: 2.2, width: 3.5, right: 0.3, alignment: "left", spacingBefore: 1.1 },
         parenthetical: { left: 1.6, width: 2.8, right: 1.6, alignment: "left", spacingBefore: 0 },
@@ -256,18 +271,24 @@ function ScreenplayEditorContent() {
     const [suggestionIndex, setSuggestionIndex] = useState(0);
     const [suggestionCoords, setSuggestionCoords] = useState<{ top: number; left: number } | null>(null);
 
+    const smartTypeIndexRef = useRef<ScriptIndex>(emptyScriptIndex());
+    const smartTypeHiddenForRef = useRef<string | null>(null);
     const suggestionsStateRef = useRef<{
         isOpen: boolean;
         items: string[];
         index: number;
         title: string;
+        from: number;
+        requireNavigation: boolean;
         coords: { top: number; left: number } | null;
-        userInteracted?: boolean;
+        userInteracted: boolean;
     }>({
         isOpen: false,
         items: [],
         index: 0,
         title: "",
+        from: 0,
+        requireNavigation: true,
         coords: null,
         userInteracted: false
     });
@@ -340,13 +361,16 @@ function ScreenplayEditorContent() {
                 listItem: false,
                 blockquote: false,
                 horizontalRule: false,
-                italic: false
+                italic: false,
+                underline: false,
+                trailingNode: false
             }),
             ScreenplayItalic,
             UnderlineMark,
             HighlightMark,
-            SceneHeading,
+            // keep Action first so ProseMirror's default block type is never sceneHeading
             Action,
+            SceneHeading,
             Character,
             Dialogue,
             Parenthetical,
@@ -355,7 +379,12 @@ function ScreenplayEditorContent() {
             ScriptImage,
             PageBreak,
             HardBreakLeafText,
+            TextAlign.configure({
+                types: ["sceneHeading", "action", "character", "parenthetical", "dialogue", "shot", "transition"]
+            }),
             ScreenplayTypingEnhancements,
+            AutoParentheses,
+            SceneNumbers,
             ScreenplayPagination,
             ScreenplayKeymap,
             ArcPasteHandler,
@@ -407,60 +436,45 @@ function ScreenplayEditorContent() {
                 }
             },
             handleKeyDown: (_view, event) => {
-                if (event.isComposing || event.keyCode === 229) return false;
+                if (isNonLatinComposition(event.isComposing || event.keyCode === 229, event.key)) return false;
                 if (suggestionsStateRef.current.isOpen && suggestionsStateRef.current.items.length > 0) {
-                    if (event.key === "ArrowDown") {
+                    const st = suggestionsStateRef.current;
+                    const action = smartTypeKeyAction(st.requireNavigation, st.userInteracted, event.key);
+                    if (action === "down" || action === "up") {
                         event.preventDefault();
-                        const nextIdx = (suggestionsStateRef.current.index + 1) % suggestionsStateRef.current.items.length;
-                        suggestionsStateRef.current.index = nextIdx;
-                        suggestionsStateRef.current.userInteracted = true;
+                        const nextIdx = smartTypeMove(st.index, st.userInteracted, st.requireNavigation, action, st.items.length);
+                        st.index = nextIdx;
+                        st.userInteracted = true;
                         setSuggestionIndex(nextIdx);
                         return true;
                     }
-                    if (event.key === "ArrowUp") {
-                        event.preventDefault();
-                        const prevIdx =
-                            (suggestionsStateRef.current.index - 1 + suggestionsStateRef.current.items.length) %
-                            suggestionsStateRef.current.items.length;
-                        suggestionsStateRef.current.index = prevIdx;
-                        suggestionsStateRef.current.userInteracted = true;
-                        setSuggestionIndex(prevIdx);
-                        return true;
-                    }
-                    if (event.key === "Tab") {
-                        event.preventDefault();
-                        const selectedItem = suggestionsStateRef.current.items[suggestionsStateRef.current.index];
+                    if (action === "accept") {
+                        const selectedItem = st.items[st.index];
                         if (selectedItem) {
-                            handleSelectSuggestionRef.current(selectedItem);
-                        }
-                        return true;
-                    }
-                    if (event.key === "Enter") {
-                        // only accept suggestions on Enter if user explicitly navigated into the list
-                        if (suggestionsStateRef.current.userInteracted) {
                             event.preventDefault();
-                            const selectedItem = suggestionsStateRef.current.items[suggestionsStateRef.current.index];
-                            if (selectedItem) {
-                                handleSelectSuggestionRef.current(selectedItem);
-                            }
+                            handleSelectSuggestionRef.current(selectedItem);
                             return true;
                         }
-                        // dismiss suggestions on natural enter so Enter formats normally
-                        suggestionsStateRef.current.isOpen = false;
-                        setShowSuggestions(false);
-                        return false;
                     }
-                    if (event.key === "Escape") {
+                    if (action === "dismiss") {
                         event.preventDefault();
-                        suggestionsStateRef.current.isOpen = false;
+                        const ed = editorRef.current;
+                        if (ed) smartTypeHiddenForRef.current = ed.state.selection.$from.parent.textContent;
+                        st.isOpen = false;
+                        st.userInteracted = false;
                         setShowSuggestions(false);
                         return true;
+                    }
+                    if (event.key === "Enter" || event.key === "Tab") {
+                        st.isOpen = false;
+                        st.userInteracted = false;
+                        setShowSuggestions(false);
                     }
                 }
                 return false;
             }
         },
-        onUpdate: ({ editor: ed }) => {
+        onUpdate: ({ editor: ed, transaction }) => {
             if (isReadOnlyRef.current || !isHydratedRef.current) return;
             triggerSaveIndicator();
 
@@ -548,15 +562,21 @@ function ScreenplayEditorContent() {
                 analyzeScriptRef.current(ed);
             }, 350);
 
-            updateActiveSuggestionsRef.current(ed);
+            const sel = ed.state.selection;
+            const blockStart = sel.$from.depth >= 1 ? sel.$from.before(1) : 0;
+            const blockEnd = sel.$from.depth >= 1 ? sel.$from.after(1) : ed.state.doc.content.size;
+            if (isLocalSmartTypeUpdate(transaction, blockStart, blockEnd)) {
+                updateActiveSuggestionsRef.current(ed);
+            }
             updateActiveBlockRef.current(ed);
         },
         onSelectionUpdate: ({ editor: ed }) => {
-            if (!ed.state.selection.empty && suggestionsStateRef.current.isOpen) {
-                suggestionsStateRef.current.isOpen = false;
-                setShowSuggestions(false);
-            } else if (ed.state.selection.empty) {
-                updateActiveSuggestionsRef.current(ed);
+            if (suggestionsStateRef.current.isOpen) {
+                if (!ed.state.selection.empty || ed.state.selection.$from.parentOffset !== ed.state.selection.$from.parent.content.size) {
+                    suggestionsStateRef.current.isOpen = false;
+                    suggestionsStateRef.current.userInteracted = false;
+                    setShowSuggestions(false);
+                }
             }
             const pStorage = (ed.storage as any).screenplayPagination;
             if (pStorage) {
@@ -634,6 +654,9 @@ function ScreenplayEditorContent() {
         });
         const nextWords = ed.storage.characterCount?.words?.() || 0;
         setWordCount((prev) => (prev === nextWords ? prev : nextWords));
+
+        const excludePos = ed.state.selection.$from.depth >= 1 ? ed.state.selection.$from.before(1) : null;
+        smartTypeIndexRef.current = buildScriptIndex(collectScriptBlocks(ed.state.doc, excludePos));
     }, []);
 
     const getCursorCoords = (ed: NonNullable<typeof editor>) => {
@@ -663,114 +686,56 @@ function ScreenplayEditorContent() {
     const updateActiveSuggestions = useCallback((ed: typeof editor) => {
         if (!ed) return;
         const { selection } = ed.state;
-        const currentParent = selection.$from.parent;
-        const currentType = currentParent.type.name;
-
-        if (
-            currentType !== "sceneHeading" &&
-            currentType !== "shot" &&
-            currentType !== "character" &&
-            currentType !== "transition" &&
-            currentType !== "parenthetical"
-        ) {
+        const { $from, empty } = selection;
+        if (!empty) {
             if (suggestionsStateRef.current.isOpen) {
                 suggestionsStateRef.current.isOpen = false;
-                suggestionsStateRef.current.items = [];
+                suggestionsStateRef.current.userInteracted = false;
+                setShowSuggestions(false);
+            }
+            return;
+        }
+        const currentParent = $from.parent;
+        const currentType = currentParent.type.name;
+        const text = currentParent.textContent;
+
+        if (isNonLatinComposition(isComposingRef.current, text)) {
+            if (suggestionsStateRef.current.isOpen) {
+                suggestionsStateRef.current.isOpen = false;
                 suggestionsStateRef.current.userInteracted = false;
                 setShowSuggestions(false);
             }
             return;
         }
 
-        const rawText = currentParent.textContent.toUpperCase();
-        const text = rawText.trim();
-
-        // keep cursor independent when line is empty
-        if (!text) {
-            suggestionsStateRef.current.isOpen = false;
-            suggestionsStateRef.current.items = [];
-            suggestionsStateRef.current.userInteracted = false;
-            setShowSuggestions(false);
-            return;
+        if (smartTypeHiddenForRef.current !== null) {
+            if (smartTypeHiddenForRef.current === text) return;
+            smartTypeHiddenForRef.current = null;
         }
 
-        let newItems: string[] = [];
-        let newTitle = "";
+        const blockPos = $from.depth >= 1 ? $from.before(1) : null;
+        const index =
+            smartTypeIndexRef.current.characters.length || smartTypeIndexRef.current.locations.length
+                ? smartTypeIndexRef.current
+                : buildScriptIndex(collectScriptBlocks(ed.state.doc, blockPos));
+        smartTypeIndexRef.current = index;
 
-        if (currentType === "sceneHeading") {
-            const dashIdx = rawText.lastIndexOf(" - ");
-            const trailingDash = dashIdx >= 0 ? rawText.slice(dashIdx + 3) : rawText.endsWith("-") && rawText.includes(" -") ? "" : null;
-            if (trailingDash !== null) {
-                newTitle = "Time of Day";
-                const afterDash = trailingDash.trim();
-                newItems = COMMON_TIMES.filter((t) => (!afterDash || t.startsWith(afterDash)) && t !== afterDash);
-            } else {
-                const { prefix, rest } = stripScenePrefix(rawText);
-
-                if (!prefix) {
-                    // Part 1: Scene prefix suggestions (only if user started typing)
-                    newTitle = "Scene Type";
-                    newItems = COMMON_PREFIXES.filter((p) => p.startsWith(text) && p !== text);
-                } else {
-                    // Part 2: Locations strictly from scenes already in the script
-                    const query = rest.trim();
-                    if (query.length > 0) {
-                        const ctx = extractScriptContext(ed);
-                        if (ctx.locations.length > 0) {
-                            const filtered = ctx.locations.filter((loc) => (loc.startsWith(query) || loc.includes(query)) && loc !== query);
-                            if (filtered.length > 0) {
-                                newTitle = "Location";
-                                newItems = filtered.slice(0, 8);
-                            }
-                        }
-                    }
-                }
-            }
-        } else if (currentType === "shot") {
-            newTitle = "Shot";
-            const ctx = extractScriptContext(ed);
-            const allShots = Array.from(new Set([...COMMON_SHOTS, ...ctx.shots]));
-            newItems = allShots.filter((s) => s.startsWith(text) && s !== text).slice(0, 8);
-        } else if (currentType === "character") {
-            const ctx = extractScriptContext(ed);
-            newItems = ctx.characters.filter((c) => c.startsWith(text) && c !== text);
-            if (newItems.length > 0) {
-                newTitle = "Character";
-            } else if (text.includes("(") || ctx.characters.includes(text)) {
-                newItems = ["(V.O.)", "(O.S.)", "(CONT'D)"];
-                newTitle = "Extension";
-            }
-        } else if (currentType === "transition") {
-            newTitle = "Transition";
-            newItems = COMMON_TRANSITIONS.filter((t) => t.startsWith(text) && t !== text);
-        } else if (currentType === "parenthetical") {
-            newTitle = "Direction";
-            const commonDirs = [
-                "(beat)",
-                "(pause)",
-                "(whispering)",
-                "(laughing)",
-                "(to himself)",
-                "(shouting)",
-                "(quietly)",
-                "(sarcastic)"
-            ];
-            newItems = commonDirs.filter((d) => d.toLowerCase().includes(text.toLowerCase()) && d.toLowerCase() !== text.toLowerCase());
-        }
-
-        if (newItems.length > 0) {
+        const result = suggestSmartType(currentType, text, $from.parentOffset, index);
+        if (result) {
             const coords = getCursorCoords(ed);
             if (coords) {
                 suggestionsStateRef.current = {
                     isOpen: true,
-                    items: newItems,
+                    items: result.items,
                     index: 0,
-                    title: newTitle,
+                    title: result.title,
+                    from: result.from,
+                    requireNavigation: result.requireNavigation,
                     coords,
                     userInteracted: false
                 };
-                setSuggestions(newItems);
-                setSuggestionTitle(newTitle);
+                setSuggestions(result.items);
+                setSuggestionTitle(result.title);
                 setSuggestionIndex(0);
                 setSuggestionCoords(coords);
                 setShowSuggestions(true);
@@ -779,6 +744,8 @@ function ScreenplayEditorContent() {
         }
 
         suggestionsStateRef.current.isOpen = false;
+        suggestionsStateRef.current.items = [];
+        suggestionsStateRef.current.userInteracted = false;
         setShowSuggestions(false);
     }, []);
 
@@ -821,68 +788,48 @@ function ScreenplayEditorContent() {
         (item: string) => {
             if (!editor) return;
             const { state } = editor;
-            const { selection } = state;
-            const parentNode = selection.$from.parent;
+            const { $from } = state.selection;
+            const parentNode = $from.parent;
             const currentType = parentNode.type.name;
-            const start = selection.$from.start();
-            const end = selection.$from.end();
-            const currentText = parentNode.textContent;
+            const start = $from.start();
+            const end = $from.end();
+            const fromOffset = Math.min(Math.max(0, suggestionsStateRef.current.from), parentNode.content.size);
+            const replaceFrom = start + fromOffset;
+            const acceptedTitle = suggestionsStateRef.current.title;
+            const finalText = parentNode.textContent.slice(0, fromOffset) + item;
+            smartTypeHiddenForRef.current = finalText;
 
-            const replaceTextAndAdvance = (newText: string, advanceToType?: string) => {
-                let tr = editor.state.tr;
-                if (newText) {
-                    tr = tr.replaceWith(start, end, editor.state.schema.text(newText));
-                } else if (start < end) {
-                    tr = tr.delete(start, end);
-                }
-                const endPos = start + newText.length;
-                if (advanceToType) {
-                    const targetType = editor.state.schema.nodes[advanceToType];
-                    if (targetType) {
-                        tr = tr.split(endPos, 1, [{ type: targetType, attrs: {} }]);
-                        const nextInsidePos = Math.min(tr.doc.content.size, endPos + 2);
-                        tr = tr.setSelection(Selection.near(tr.doc.resolve(nextInsidePos)));
-                    } else {
-                        tr = tr.setSelection(TextSelection.create(tr.doc, endPos));
-                    }
+            let advanceToType: string | undefined;
+            let insertText = item;
+            if (currentType === "character") {
+                advanceToType = "dialogue";
+            } else if (currentType === "sceneHeading" && acceptedTitle === "Time of Day") {
+                advanceToType = "action";
+            } else if (currentType === "sceneHeading" && acceptedTitle === "Location" && !item.endsWith(" ")) {
+                insertText = `${item} - `;
+                smartTypeHiddenForRef.current = parentNode.textContent.slice(0, fromOffset) + insertText;
+            } else if (currentType === "transition") {
+                advanceToType = "sceneHeading";
+            }
+
+            let tr = state.tr.replaceWith(replaceFrom, end, state.schema.text(insertText));
+            const endPos = replaceFrom + insertText.length;
+            if (advanceToType) {
+                const targetType = state.schema.nodes[advanceToType];
+                if (targetType) {
+                    tr = tr.split(endPos, 1, [{ type: targetType, attrs: {} }]);
+                    const nextInsidePos = Math.min(tr.doc.content.size, endPos + 2);
+                    tr = tr.setSelection(Selection.near(tr.doc.resolve(nextInsidePos)));
                 } else {
                     tr = tr.setSelection(TextSelection.create(tr.doc, endPos));
                 }
-                editor.view.dispatch(tr.scrollIntoView());
-                setShowSuggestions(false);
-                suggestionsStateRef.current.isOpen = false;
-            };
-
-            if (currentType === "sceneHeading") {
-                if (COMMON_PREFIXES.includes(item)) {
-                    replaceTextAndAdvance(`${item} `);
-                } else if (COMMON_TIMES.includes(item)) {
-                    const dashIdx = currentText.lastIndexOf(" - ");
-                    const loc = (dashIdx >= 0 ? currentText.slice(0, dashIdx) : currentText.replace(/\s*-+\s*$/, "")).trim();
-                    replaceTextAndAdvance(`${loc} - ${item}`, "action");
-                } else {
-                    const { prefix } = stripScenePrefix(currentText);
-                    if (prefix) {
-                        replaceTextAndAdvance(`${prefix} ${item} - `);
-                    } else {
-                        replaceTextAndAdvance(`${item} - `);
-                    }
-                }
-            } else if (currentType === "shot") {
-                replaceTextAndAdvance(item);
-            } else if (currentType === "character") {
-                if (item.startsWith("(")) {
-                    replaceTextAndAdvance(`${currentText.trim()} ${item}`, "dialogue");
-                } else {
-                    replaceTextAndAdvance(item, "dialogue");
-                }
-            } else if (currentType === "transition") {
-                replaceTextAndAdvance(item, "sceneHeading");
-            } else if (currentType === "parenthetical") {
-                replaceTextAndAdvance(item, "dialogue");
             } else {
-                replaceTextAndAdvance(item);
+                tr = tr.setSelection(TextSelection.create(tr.doc, endPos));
             }
+            editor.view.dispatch(tr.scrollIntoView());
+            suggestionsStateRef.current.isOpen = false;
+            suggestionsStateRef.current.userInteracted = false;
+            setShowSuggestions(false);
         },
         [editor]
     );
@@ -2335,25 +2282,34 @@ function ScreenplayEditorContent() {
                                     currentFormatting={
                                         activeNodeInfo
                                             ? {
-                                                  alignment: elementFormatting[activeNodeInfo.nodeType]?.alignment,
+                                                  alignment:
+                                                      (editor?.state.doc.nodeAt(activeNodeInfo.pos)?.attrs?.textAlign as
+                                                          | "left"
+                                                          | "center"
+                                                          | "right"
+                                                          | undefined) || elementFormatting[activeNodeInfo.nodeType]?.alignment,
                                                   spacingBefore: elementFormatting[activeNodeInfo.nodeType]?.spacingBefore
                                               }
                                             : undefined
                                     }
                                     onUpdateFormatting={(fmt) => {
                                         if (!activeNodeInfo) return;
-                                        setElementFormatting((prev) => {
-                                            const curr = prev[activeNodeInfo.nodeType] || prev.dialogue || defaultMargin;
-                                            const updated: MarginSettings = {
-                                                ...curr,
-                                                ...(fmt.alignment ? { alignment: fmt.alignment } : {}),
-                                                ...(fmt.spacingBefore !== undefined ? { spacingBefore: fmt.spacingBefore } : {})
-                                            };
-                                            return {
-                                                ...prev,
-                                                [activeNodeInfo.nodeType]: updated
-                                            };
-                                        });
+                                        if (fmt.alignment) {
+                                            editor?.chain().focus().setTextAlign(fmt.alignment).run();
+                                        }
+                                        if (fmt.spacingBefore !== undefined) {
+                                            setElementFormatting((prev) => {
+                                                const curr = prev[activeNodeInfo.nodeType] || prev.dialogue || defaultMargin;
+                                                const updated: MarginSettings = {
+                                                    ...curr,
+                                                    spacingBefore: fmt.spacingBefore as number
+                                                };
+                                                return {
+                                                    ...prev,
+                                                    [activeNodeInfo.nodeType]: updated
+                                                };
+                                            });
+                                        }
                                     }}
                                 />
                             )}
@@ -2623,25 +2579,34 @@ function ScreenplayEditorContent() {
                                 currentFormatting={
                                     activeNodeInfo
                                         ? {
-                                              alignment: elementFormatting[activeNodeInfo.nodeType]?.alignment,
+                                              alignment:
+                                                  (editor?.state.doc.nodeAt(activeNodeInfo.pos)?.attrs?.textAlign as
+                                                      | "left"
+                                                      | "center"
+                                                      | "right"
+                                                      | undefined) || elementFormatting[activeNodeInfo.nodeType]?.alignment,
                                               spacingBefore: elementFormatting[activeNodeInfo.nodeType]?.spacingBefore
                                           }
                                         : undefined
                                 }
                                 onUpdateFormatting={(fmt) => {
                                     if (!activeNodeInfo) return;
-                                    setElementFormatting((prev) => {
-                                        const curr = prev[activeNodeInfo.nodeType] || prev.dialogue || defaultMargin;
-                                        const updated: MarginSettings = {
-                                            ...curr,
-                                            ...(fmt.alignment ? { alignment: fmt.alignment } : {}),
-                                            ...(fmt.spacingBefore !== undefined ? { spacingBefore: fmt.spacingBefore } : {})
-                                        };
-                                        return {
-                                            ...prev,
-                                            [activeNodeInfo.nodeType]: updated
-                                        };
-                                    });
+                                    if (fmt.alignment) {
+                                        editor?.chain().focus().setTextAlign(fmt.alignment).run();
+                                    }
+                                    if (fmt.spacingBefore !== undefined) {
+                                        setElementFormatting((prev) => {
+                                            const curr = prev[activeNodeInfo.nodeType] || prev.dialogue || defaultMargin;
+                                            const updated: MarginSettings = {
+                                                ...curr,
+                                                spacingBefore: fmt.spacingBefore as number
+                                            };
+                                            return {
+                                                ...prev,
+                                                [activeNodeInfo.nodeType]: updated
+                                            };
+                                        });
+                                    }
                                 }}
                             />
                         )}
@@ -2712,7 +2677,10 @@ function ScreenplayEditorContent() {
                     isOpen={commandPaletteOpen}
                     onClose={() => setCommandPaletteOpen(false)}
                     onSetElement={(t) => {
-                        if (!isReadOnly) editor?.chain().focus().setNode(t).run();
+                        if (!isReadOnly && editor) {
+                            setBlockToType(editor, t);
+                            editor.commands.focus();
+                        }
                     }}
                     onInsertPageBreak={() => {
                         if (!isReadOnly) editor?.chain().focus().setPageBreak().run();
@@ -2740,6 +2708,11 @@ function ScreenplayEditorContent() {
                             Page {currentPage} / {totalPages}
                         </span>
                     </div>
+                )}
+
+                {/* Mobile Side Formatting Rail */}
+                {!isFocusMode && layoutMode !== "beatboard" && layoutMode !== "outline" && (
+                    <MobileFormatRail editor={editor} isReadOnly={isReadOnly} />
                 )}
 
                 {/* Mobile Keyboard Accessory Toolbar */}

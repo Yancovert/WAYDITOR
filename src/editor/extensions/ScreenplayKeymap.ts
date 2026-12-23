@@ -3,10 +3,14 @@ import { NodeSelection, Plugin, PluginKey, TextSelection } from "@tiptap/pm/stat
 import { canSplit } from "@tiptap/pm/transform";
 import { removePageBreak } from "../nodes/PageBreak";
 import { announce } from "@/lib/a11y";
+import { blankLineTypeFor, isBlankBlock } from "./blankLine";
+import { isUntouchedPair, wrapEmptyParenthetical } from "./autoParentheses";
 
 function preservedAttrsForType(node: any, targetTypeName: string): Record<string, unknown> {
-    if (!node || node.type?.name !== targetTypeName) return {};
-    return { ...node.attrs };
+    if (!node) return {};
+    if (node.type?.name === targetTypeName) return { ...node.attrs };
+    if (node.attrs?.textAlign) return { textAlign: node.attrs.textAlign };
+    return {};
 }
 
 // atomic split into fresh block type avoiding schema attribute pollution
@@ -36,8 +40,9 @@ function splitToType(editor: any, targetTypeName: string): boolean {
     const isAtStart = $from.parentOffset === 0 && $from.parent.content.size > 0;
 
     if (isAtStart) {
-        // insert blank block of the current block's type above so cursor stays on existing line
-        const aboveType = $from.parent.type;
+        // use neutral blank line type (action) above so Enter at start never spawns a ghost sceneHeading
+        const aboveTypeName = blankLineTypeFor($from.parent.type.name);
+        const aboveType = state.schema.nodes[aboveTypeName] || $from.parent.type;
         const newBlock = aboveType.createAndFill();
         if (newBlock) {
             const insertPos = $from.before();
@@ -76,15 +81,8 @@ export function setBlockToType(editor: any, targetTypeName: string): boolean {
         tr.setBlockType($from.pos, $to.pos, targetType, attrs);
     }
 
-    // auto-insert () and place cursor inside when converting an empty block to parenthetical
-    if (targetTypeName === "parenthetical" && selection.empty) {
-        const $cur = tr.selection.$from;
-        if ($cur.parent.type.name === "parenthetical" && $cur.parent.textContent.trim().length === 0) {
-            const start = $cur.start();
-            const end = $cur.end();
-            tr.replaceWith(start, end, state.schema.text("()"));
-            tr.setSelection(TextSelection.create(tr.doc, start + 1));
-        }
+    if (targetTypeName === "parenthetical") {
+        wrapEmptyParenthetical(tr);
     }
 
     view.dispatch(tr.scrollIntoView());
@@ -157,6 +155,7 @@ const SHIFT_TAB_CYCLE: Record<string, string> = {
 
 export const ScreenplayKeymap = Extension.create<unknown, { tabMovesFocus: boolean }>({
     name: "screenplayKeymap",
+    priority: 1000,
 
     // tab is used for element switching; ctrl+m toggles focus navigation (wcag 2.1.2)
     addStorage() {
@@ -196,8 +195,7 @@ export const ScreenplayKeymap = Extension.create<unknown, { tabMovesFocus: boole
                 const { $from } = selection;
                 const parentNode = $from.parent;
                 const currentType = parentNode.type.name;
-                const trimmed = parentNode.textContent.trim();
-                const isEmpty = trimmed.length === 0 || (currentType === "parenthetical" && trimmed === "()");
+                const isEmpty = isBlankBlock(parentNode) || isUntouchedPair(parentNode);
 
                 if (isEmpty) {
                     if (currentType === "parenthetical") {

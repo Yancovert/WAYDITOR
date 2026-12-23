@@ -271,7 +271,7 @@
         margin-left: min(var(--margin-transition-left, 4in), 30%);
     }
 
-    .screenplay-continuous-mode .screenplay-element.scene-heading::before {
+    .screenplay-continuous-mode .screenplay-scene-number {
         left: -1.4rem;
     }
 }
@@ -362,19 +362,19 @@
 .screenplay-element.scene-heading {
     text-transform: uppercase;
     font-weight: 700;
-    margin-top: calc(var(--margin-scene-spacing-before, 2) * 12pt);
+    margin-top: calc(var(--margin-sceneheading-spacing-before, 2) * 12pt);
     margin-bottom: 0;
     color: #f4f4f5;
     letter-spacing: 0.01em;
-    counter-increment: scene-counter;
     position: relative;
-    text-align: var(--margin-scene-align, left);
+    text-align: var(--margin-sceneheading-align, left);
 }
 
-.screenplay-element.scene-heading::before {
-    content: counter(scene-counter);
+/* rendered by SceneNumbers decoration plugin so empty/bare headings never show ghost numbers */
+.screenplay-scene-number {
     position: absolute;
     left: -2.8rem;
+    top: 0;
     color: #a1a1aa;
     font-size: 11pt;
     font-weight: 400;
@@ -423,8 +423,8 @@
     font-weight: 400;
     margin-top: calc(var(--margin-transition-spacing-before, 1) * 12pt);
     margin-bottom: 0;
-    margin-left: auto;
-    max-width: 2in;
+    margin-left: 0;
+    max-width: none;
     text-align: var(--margin-transition-align, right);
     color: #f4f4f5;
 }
@@ -438,6 +438,23 @@
     letter-spacing: 0.01em;
     position: relative;
     text-align: var(--margin-shot-align, left);
+}
+
+/* per-block alignment from @tiptap/extension-text-align overrides element defaults */
+.screenplay-element[style*="text-align: left"] {
+    text-align: left;
+}
+
+.screenplay-element[style*="text-align: center"] {
+    text-align: center;
+    margin-left: auto;
+    margin-right: auto;
+}
+
+.screenplay-element[style*="text-align: right"] {
+    text-align: right;
+    margin-left: auto;
+    margin-right: 0;
 }
 
 /* Light Paper Theme (Classic Hollywood white page) */
@@ -482,7 +499,7 @@
     letter-spacing: 0.04em;
 }
 
-.screenplay-page-light .screenplay-element.scene-heading::before {
+.screenplay-page-light .screenplay-scene-number {
     color: #4b5563 !important;
 }
 
