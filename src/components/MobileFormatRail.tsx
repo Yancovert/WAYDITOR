@@ -12,6 +12,8 @@ import {
     AlignCenter,
     AlignRight,
     RemoveFormatting,
+    Copy,
+    Check,
     ChevronRight,
     ChevronLeft
 } from "lucide-react";
@@ -27,6 +29,7 @@ export const MobileFormatRail = React.memo(function MobileFormatRail({
     isReadOnly = false
 }: MobileFormatRailProps) {
     const [collapsed, setCollapsed] = useState(false);
+    const [copied, setCopied] = useState(false);
     const [, setRevision] = useState(0);
 
     useEffect(() => {
@@ -205,6 +208,26 @@ export const MobileFormatRail = React.memo(function MobileFormatRail({
 
             <div className="w-5 h-px bg-[#2c2e33] my-0.5 shrink-0" />
 
+            <button
+                type="button"
+                aria-label="Copy selection"
+                onPointerDown={keepFocus}
+                onMouseDown={keepFocus}
+                onClick={() => {
+                    const { from, to, empty } = editor.state.selection;
+                    const text = empty
+                        ? editor.state.selection.$from.parent.textContent
+                        : editor.state.doc.textBetween(from, to, "\n");
+                    if (!text) return;
+                    navigator.clipboard?.writeText(text).then(() => {
+                        setCopied(true);
+                        window.setTimeout(() => setCopied(false), 1200);
+                    }).catch(() => {});
+                }}
+                className={btnClass(copied)}
+            >
+                {copied ? <Check className="w-3.5 h-3.5" aria-hidden="true" /> : <Copy className="w-3.5 h-3.5" aria-hidden="true" />}
+            </button>
             <button
                 type="button"
                 aria-label="Clear formatting"
