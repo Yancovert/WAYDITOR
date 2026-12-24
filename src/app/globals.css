@@ -554,6 +554,39 @@
     -webkit-touch-callout: default;
 }
 
+/* offline Harper grammar/spelling/style underlines */
+.grammar-issue {
+    text-decoration-line: underline;
+    text-decoration-style: wavy;
+    text-decoration-thickness: 1.5px;
+    text-underline-offset: 2px;
+    cursor: pointer;
+}
+
+.grammar-issue-spelling {
+    text-decoration-color: #f43f5e;
+}
+
+.grammar-issue-grammar {
+    text-decoration-color: #60a5fa;
+}
+
+.grammar-issue-style {
+    text-decoration-color: #fbbf24;
+}
+
+.screenplay-page-light .grammar-issue-spelling {
+    text-decoration-color: #e11d48;
+}
+
+.screenplay-page-light .grammar-issue-grammar {
+    text-decoration-color: #2563eb;
+}
+
+.screenplay-page-light .grammar-issue-style {
+    text-decoration-color: #d97706;
+}
+
 .ProseMirror p.is-editor-empty:first-child::before {
     content: attr(data-placeholder);
     float: left;

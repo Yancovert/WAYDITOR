@@ -31,3 +31,11 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+---
+
+WAYDITOR bundles Harper (`harper.js`) slim WebAssembly for offline grammar and
+spelling checking (https://github.com/automattic/harper):
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may obtain a copy of the License at http://www.apache.org/licenses/LICENSE-2.0.
