@@ -525,6 +525,11 @@
     font-weight: 600;
 }
 
+.screenplay-page-light .screenplay-element.shot {
+    color: #000000 !important;
+    font-weight: 700;
+}
+
 /* Light paper page break dividers */
 .screenplay-page-light .screenplay-page-break .border-dashed,
 .screenplay-page-light .screenplay-cont-break-line {
