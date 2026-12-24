@@ -492,11 +492,9 @@
     color: #64748b !important;
 }
 
-/* Screenplay element ink colors on white paper */
+/* Screenplay element ink colors on white paper (keep typography identical to dark mode and exports) */
 .screenplay-page-light .screenplay-element.scene-heading {
     color: #000000 !important;
-    font-weight: 700;
-    letter-spacing: 0.04em;
 }
 
 .screenplay-page-light .screenplay-scene-number {
@@ -509,7 +507,6 @@
 
 .screenplay-page-light .screenplay-element.character {
     color: #000000 !important;
-    font-weight: 600;
 }
 
 .screenplay-page-light .screenplay-element.parenthetical {
@@ -522,12 +519,10 @@
 
 .screenplay-page-light .screenplay-element.transition {
     color: #000000 !important;
-    font-weight: 600;
 }
 
 .screenplay-page-light .screenplay-element.shot {
     color: #000000 !important;
-    font-weight: 700;
 }
 
 /* Light paper page break dividers */
@@ -692,7 +687,8 @@
 
     .screenplay-element.action,
     .screenplay-element.dialogue,
-    .screenplay-element.transition {
+    .screenplay-element.transition,
+    .screenplay-element.shot {
         color: #000 !important;
     }
 }
