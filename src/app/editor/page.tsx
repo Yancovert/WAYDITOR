@@ -331,6 +331,10 @@ function ScreenplayEditorContent() {
     const lastSnapshotTime = useRef<number>(Date.now());
     const [isSaving, setIsSaving] = useState(false);
     const isSavingRef = useRef(false);
+    const remoteSaveInFlightRef = useRef(false);
+    const dirtyRef = useRef(false);
+    const localEditSeqRef = useRef(0);
+    const lastRemoteUpdatedAtRef = useRef<string | null>(null);
     const saveTimeoutRef = useRef<NodeJS.Timeout | null>(null);
     const debouncedSaveRef = useRef<NodeJS.Timeout | null>(null);
     const debouncedPersistRef = useRef<NodeJS.Timeout | null>(null);
@@ -515,6 +519,11 @@ function ScreenplayEditorContent() {
         },
         onUpdate: ({ editor: ed, transaction }) => {
             if (isReadOnlyRef.current || !isHydratedRef.current) return;
+            if (transaction.docChanged) {
+                localEditSeqRef.current += 1;
+                dirtyRef.current = true;
+                lastTypedRef.current = Date.now();
+            }
             triggerSaveIndicator();
 
             // convert action to scene heading immediately on slugline prefix
@@ -560,6 +569,7 @@ function ScreenplayEditorContent() {
                     });
 
                     const activeId = scriptIdRef.current;
+                    const editSeq = localEditSeqRef.current;
                     if (activeId) {
                         updateScript(activeId, {
                             wordCount: words,
@@ -569,14 +579,26 @@ function ScreenplayEditorContent() {
                         if (debouncedSaveRef.current) clearTimeout(debouncedSaveRef.current);
                         debouncedSaveRef.current = setTimeout(async () => {
                             debouncedSaveRef.current = null;
+                            remoteSaveInFlightRef.current = true;
                             try {
-                                await ScriptApiClient.updateScript(activeId, {
+                                const saved = await ScriptApiClient.updateScript(activeId, {
                                     content: json,
                                     wordCount: words,
                                     sceneCount: detectedSceneCount
                                 });
+                                if (activeId === scriptIdRef.current) {
+                                    if (saved?.updatedAt) {
+                                        lastRemoteUpdatedAtRef.current = saved.updatedAt;
+                                    }
+                                    if (editSeq === localEditSeqRef.current) {
+                                        dirtyRef.current = false;
+                                    }
+                                }
                             } catch (err) {
+                                // keep dirtyRef true so background poll never reverts unsaved edits
                                 console.error("Auto-save to server failed", err);
+                            } finally {
+                                remoteSaveInFlightRef.current = false;
                             }
                         }, 800);
                     }
@@ -1764,6 +1786,8 @@ function ScreenplayEditorContent() {
                     try {
                         const script = await ScriptApiClient.getScript(targetScriptId);
                         if (!isCancelled && script) {
+                            lastRemoteUpdatedAtRef.current = script.updatedAt ?? null;
+                            dirtyRef.current = false;
                             setScriptTitle(script.title);
                             if (script.titlePage) {
                                 const tp = script.titlePage as any;
@@ -1837,88 +1861,50 @@ function ScreenplayEditorContent() {
         };
     }, [editor, scriptId, analyzeScript]);
 
-    const applyRemoteContent = useCallback((ed: typeof editor, remoteDoc: any) => {
+    const applyRemoteContent = useCallback((ed: typeof editor, remoteDoc: any, remoteUpdatedAt?: string | null) => {
         if (!ed || !remoteDoc || typeof remoteDoc !== "object" || remoteDoc.type !== "doc") return;
+
+        // never overwrite local state while edits are unsaved, saving, or within the idle grace window
+        const isLocallyActive =
+            dirtyRef.current ||
+            remoteSaveInFlightRef.current ||
+            debouncedPersistRef.current !== null ||
+            debouncedSaveRef.current !== null ||
+            isComposingRef.current ||
+            Date.now() - lastTypedRef.current < 10_000;
+        if (isLocallyActive) {
+            return;
+        }
 
         const currentDocJson = ed.getJSON();
         if (JSON.stringify(currentDocJson) === JSON.stringify(remoteDoc)) {
+            if (remoteUpdatedAt) lastRemoteUpdatedAtRef.current = remoteUpdatedAt;
             return;
         }
 
-        const isDirty = debouncedPersistRef.current !== null || debouncedSaveRef.current !== null;
-        const isFocused = ed.isFocused;
+        const { selection } = ed.state;
+        const from = selection.from;
+        const to = selection.to;
+        const scrollContainer = scrollRef.current;
+        const prevScroll = scrollContainer ? scrollContainer.scrollTop : window.scrollY;
 
-        // if idle or not actively typing, replace full content smoothly
-        if (!isDirty || !isFocused) {
-            const { selection } = ed.state;
-            const from = selection.from;
-            const to = selection.to;
-            const scrollContainer = scrollRef.current;
-            const prevScroll = scrollContainer ? scrollContainer.scrollTop : window.scrollY;
+        ed.commands.setContent(remoteDoc, { emitUpdate: false });
+        if (remoteUpdatedAt) lastRemoteUpdatedAtRef.current = remoteUpdatedAt;
 
-            ed.commands.setContent(remoteDoc, { emitUpdate: false });
-
-            const docSize = ed.state.doc.content.size;
-            const safeFrom = Math.min(Math.max(1, from), docSize);
-            const safeTo = Math.min(Math.max(1, to), docSize);
-            try {
-                ed.commands.setTextSelection({ from: safeFrom, to: safeTo });
-            } catch {}
-
-            if (scrollContainer) {
-                scrollContainer.scrollTop = prevScroll;
-            }
-
-            const storageKey = currentStorageKeyRef.current;
-            localStorage.setItem(storageKey, JSON.stringify(remoteDoc));
-            analyzeScriptRef.current(ed);
-            return;
-        }
-
-        // if local user has in-flight edits in an active block, reconcile non-destructively:
+        const docSize = ed.state.doc.content.size;
+        const safeFrom = Math.min(Math.max(1, from), docSize);
+        const safeTo = Math.min(Math.max(1, to), docSize);
         try {
-            const activeBlockIdx = ed.state.selection.$from.index(0);
-            const localBlocks = Array.isArray(currentDocJson.content) ? currentDocJson.content : [];
-            const remoteBlocks = Array.isArray(remoteDoc.content) ? remoteDoc.content : [];
+            ed.commands.setTextSelection({ from: safeFrom, to: safeTo });
+        } catch {}
 
-            const mergedBlocks = [...remoteBlocks];
-            if (localBlocks[activeBlockIdx]) {
-                if (activeBlockIdx < mergedBlocks.length) {
-                    mergedBlocks[activeBlockIdx] = localBlocks[activeBlockIdx];
-                } else {
-                    mergedBlocks.push(localBlocks[activeBlockIdx]);
-                }
-            }
-
-            const mergedDoc = {
-                ...remoteDoc,
-                content: mergedBlocks
-            };
-
-            const { selection } = ed.state;
-            const from = selection.from;
-            const to = selection.to;
-            const scrollContainer = scrollRef.current;
-            const prevScroll = scrollContainer ? scrollContainer.scrollTop : window.scrollY;
-
-            ed.commands.setContent(mergedDoc, { emitUpdate: false });
-
-            const docSize = ed.state.doc.content.size;
-            const safeFrom = Math.min(Math.max(1, from), docSize);
-            const safeTo = Math.min(Math.max(1, to), docSize);
-            try {
-                ed.commands.setTextSelection({ from: safeFrom, to: safeTo });
-            } catch {}
-
-            if (scrollContainer) {
-                scrollContainer.scrollTop = prevScroll;
-            }
-
-            analyzeScriptRef.current(ed);
-        } catch {
-            ed.commands.setContent(remoteDoc, { emitUpdate: false });
-            analyzeScriptRef.current(ed);
+        if (scrollContainer) {
+            scrollContainer.scrollTop = prevScroll;
         }
+
+        const storageKey = currentStorageKeyRef.current;
+        localStorage.setItem(storageKey, JSON.stringify(remoteDoc));
+        analyzeScriptRef.current(ed);
     }, []);
 
     // live real-time collaborative autosync stream
@@ -1948,7 +1934,7 @@ function ScreenplayEditorContent() {
                     }));
                 }
                 if (event.content && typeof event.content === "object" && (event.content as any).type === "doc") {
-                    applyRemoteContent(editor, event.content);
+                    applyRemoteContent(editor, event.content, event.updatedAt);
                 }
             } else if (event.type === "script.version_created") {
                 ScriptApiClient.listVersions(activeId)
@@ -1998,12 +1984,24 @@ function ScreenplayEditorContent() {
                 });
                 const activeId = scriptIdRef.current;
                 if (activeId) {
+                    const editSeq = localEditSeqRef.current;
+                    remoteSaveInFlightRef.current = true;
                     updateScript(activeId, { wordCount: words, sceneCount: detectedSceneCount });
                     ScriptApiClient.updateScript(activeId, {
                         content: json,
                         wordCount: words,
                         sceneCount: detectedSceneCount
-                    }).catch(() => {});
+                    })
+                        .then((saved) => {
+                            if (activeId === scriptIdRef.current) {
+                                if (saved?.updatedAt) lastRemoteUpdatedAtRef.current = saved.updatedAt;
+                                if (editSeq === localEditSeqRef.current) dirtyRef.current = false;
+                            }
+                        })
+                        .catch(() => {})
+                        .finally(() => {
+                            remoteSaveInFlightRef.current = false;
+                        });
                 }
             } catch {}
         };
@@ -2019,22 +2017,40 @@ function ScreenplayEditorContent() {
         };
     }, []);
 
-    // fallback background synchronization
+    // fallback background synchronization (only after user has been idle with no unsaved edits)
     useEffect(() => {
         const activeId = scriptId;
         if (!activeId || !editor) return;
 
+        const isEditingBusy = () =>
+            debouncedPersistRef.current !== null ||
+            debouncedSaveRef.current !== null ||
+            remoteSaveInFlightRef.current ||
+            dirtyRef.current ||
+            isSavingRef.current ||
+            isComposingRef.current ||
+            Date.now() - lastTypedRef.current < 10_000 ||
+            ScriptApiClient.hasPendingPush(activeId);
+
         const interval = setInterval(async () => {
-            if (debouncedPersistRef.current !== null || debouncedSaveRef.current !== null || isSavingRef.current) return;
+            if (isEditingBusy()) return;
 
             try {
                 const script = await ScriptApiClient.getScript(activeId);
-                if (!script) return;
+                if (!script || isEditingBusy()) return;
 
-                if (script.title && script.title !== scriptTitle) {
+                if (script.updatedAt && lastRemoteUpdatedAtRef.current) {
+                    const remoteMs = new Date(script.updatedAt).getTime();
+                    const localMs = new Date(lastRemoteUpdatedAtRef.current).getTime();
+                    if (Number.isFinite(remoteMs) && Number.isFinite(localMs) && remoteMs <= localMs) {
+                        return;
+                    }
+                }
+
+                if (titleSaveRef.current === null && script.title && script.title !== scriptTitle) {
                     setScriptTitle(script.title);
                 }
-                if (script.titlePage) {
+                if (titlePageSaveRef.current === null && script.titlePage) {
                     const tp = script.titlePage as any;
                     setTitlePageData((prev) => ({
                         ...prev,
@@ -2047,7 +2063,7 @@ function ScreenplayEditorContent() {
                     }));
                 }
                 if (script.content && typeof script.content === "object" && (script.content as any).type === "doc") {
-                    applyRemoteContent(editor, script.content);
+                    applyRemoteContent(editor, script.content, script.updatedAt);
                 }
             } catch {}
         }, 5000);
