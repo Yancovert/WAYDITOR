@@ -156,8 +156,21 @@ describe("OpenDraft core ports", () => {
 
         expect(isNonLatinComposition(true, "AL")).toBe(false);
         expect(isNonLatinComposition(true, "你好")).toBe(true);
+        expect(smartTypeKeyAction(true, false, "Tab")).toBe("accept");
+        expect(smartTypeKeyAction(true, true, "Tab")).toBe("accept");
+        expect(smartTypeKeyAction(false, false, "Tab")).toBe("accept");
+        expect(smartTypeKeyAction(true, false, "Tab", { shift: true })).toBe("pass");
+        expect(smartTypeKeyAction(false, false, "Tab", { shift: true })).toBe("pass");
         expect(smartTypeKeyAction(true, false, "Enter")).toBe("pass");
+        expect(smartTypeKeyAction(true, true, "Enter")).toBe("accept");
         expect(smartTypeKeyAction(false, false, "Enter")).toBe("accept");
+        expect(smartTypeKeyAction(false, false, "Enter", { shift: true })).toBe("pass");
+        expect(smartTypeKeyAction(false, false, "Enter", { ctrl: true })).toBe("pass");
+        expect(smartTypeKeyAction(false, false, "ArrowDown", { alt: true })).toBe("pass");
+        expect(smartTypeKeyAction(true, false, "Escape", { shift: true })).toBe("dismiss");
+        expect(suggestSmartType("sceneHeading", "IN", 2, index)?.items[0]).toBe("INT. ");
+        expect(suggestSmartType("shot", "CL", 2, index)?.items[0]).toBe("CLOSE ON");
+        expect(suggestSmartType("transition", "CUT", 3, index)?.items).toEqual(["CUT TO:"]);
         expect(smartTypeMove(0, false, true, "down", 3)).toBe(0);
         expect(smartTypeMove(0, false, true, "up", 3)).toBe(2);
         editor.destroy();
