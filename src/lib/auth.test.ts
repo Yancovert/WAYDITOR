@@ -166,6 +166,40 @@ describe("WAYDITOR auth and client storage isolation", () => {
         ).json()) as Array<{ id: string }>;
         expect(remoteAfterDelete.map((s) => s.id)).not.toContain(copied.id);
 
+        // 6b. Edits made while a sync push is in flight must not be reverted or dropped
+        const v1Doc = { type: "doc", content: [{ type: "action", content: [{ type: "text", text: "v1 text" }] }] };
+        const v2Doc = { type: "doc", content: [{ type: "action", content: [{ type: "text", text: "v2 newer text" }] }] };
+        await clientMod.ScriptApiClient.updateScript(serverDraft.id, { content: v1Doc });
+        const realFetch = globalThis.fetch;
+        let injectedEdit = false;
+        globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+            const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+            if (!injectedEdit && init?.method === "POST" && url.endsWith("/api/scripts")) {
+                injectedEdit = true;
+                const res = await realFetch(input, init);
+                await clientMod.ScriptApiClient.updateScript(serverDraft.id, { content: v2Doc });
+                return res;
+            }
+            return realFetch(input, init);
+        }) as typeof fetch;
+        try {
+            await clientMod.ScriptApiClient.syncWithServer();
+        } finally {
+            globalThis.fetch = realFetch;
+        }
+        expect(injectedEdit).toBe(true);
+        const afterRace = await clientMod.ScriptApiClient.getScript(serverDraft.id);
+        expect(JSON.stringify(afterRace.content)).toContain("v2 newer text");
+        expect(clientMod.ScriptApiClient.hasPendingPush(serverDraft.id)).toBe(true);
+        await clientMod.ScriptApiClient.syncWithServer();
+        expect(clientMod.ScriptApiClient.hasPendingPush(serverDraft.id)).toBe(false);
+        const remoteAfterFollowup = (await (
+            await fetch(`${baseUrl}/api/scripts/${encodeURIComponent(serverDraft.id)}`, {
+                headers: { Authorization: `Bearer ${signedIn.token}` }
+            })
+        ).json()) as { content: unknown };
+        expect(JSON.stringify(remoteAfterFollowup.content)).toContain("v2 newer text");
+
         // 7. Switching back to Local Mode hides server scripts and leaves personal scripts intact
         const afterLogout = await authMod.logoutFromServer(true);
         expect(afterLogout.mode).toBe("local");
