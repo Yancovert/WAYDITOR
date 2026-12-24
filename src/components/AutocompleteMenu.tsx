@@ -10,6 +10,7 @@ interface AutocompleteMenuProps {
     onSelect: (item: string) => void;
     onHover: (index: number) => void;
     onClose?: () => void;
+    onReposition?: () => void;
     title: string;
     id?: string;
 }
@@ -25,6 +26,7 @@ export function AutocompleteMenu({
     onSelect,
     onHover,
     onClose,
+    onReposition,
     title,
     id = AUTOCOMPLETE_LIST_ID
 }: AutocompleteMenuProps) {
@@ -42,6 +44,11 @@ export function AutocompleteMenu({
         const handleScroll = (e: Event) => {
             // do not close when scrollIntoView scrolls the popup's own list
             if (menuRef.current && e.target instanceof Node && menuRef.current.contains(e.target)) {
+                return;
+            }
+            // keep tracking the caret so typewriter/auto-scroll does not close the menu while typing
+            if (onReposition) {
+                onReposition();
                 return;
             }
             onClose?.();
@@ -69,7 +76,7 @@ export function AutocompleteMenu({
             window.removeEventListener("resize", handleResize);
             window.removeEventListener("keydown", handleKeyDown, true);
         };
-    }, [isOpen, onClose]);
+    }, [isOpen, onClose, onReposition]);
 
     useEffect(() => {
         if (!menuRef.current) return;
