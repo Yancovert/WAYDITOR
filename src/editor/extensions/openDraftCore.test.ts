@@ -171,6 +171,14 @@ describe("OpenDraft core ports", () => {
         expect(suggestSmartType("sceneHeading", "IN", 2, index)?.items[0]).toBe("INT. ");
         expect(suggestSmartType("shot", "CL", 2, index)?.items[0]).toBe("CLOSE ON");
         expect(suggestSmartType("transition", "CUT", 3, index)?.items).toEqual(["CUT TO:"]);
+        expect(suggestSmartType("sceneHeading", "TW", 2, index)).toEqual({
+            from: 0,
+            items: ["TWO-STORY HOUSE"],
+            title: "Location",
+            requireNavigation: true
+        });
+        expect(suggestSmartType("sceneHeading", "INT. HOUSE", 10, index)?.items).toEqual(["TWO-STORY HOUSE"]);
+        expect(suggestSmartType("character", "EX", 2, index)?.items).toEqual(["ALEX"]);
         expect(smartTypeMove(0, false, true, "down", 3)).toBe(0);
         expect(smartTypeMove(0, false, true, "up", 3)).toBe(2);
         editor.destroy();

@@ -167,18 +167,24 @@ export function buildScriptIndex(blocks: Iterable<BlockLike>, lists: SmartTypeLi
     return index;
 }
 
-function filter(candidates: readonly string[], typed: string): string[] {
+function filter(candidates: readonly string[], typed: string, allowContains = false): string[] {
     const needle = typed.toUpperCase();
     const seen = new Set<string>();
-    const out: string[] = [];
+    const prefixMatches: string[] = [];
+    const containsMatches: string[] = [];
     for (const candidate of candidates) {
         const key = candidate.toUpperCase();
-        if (key === needle || !key.startsWith(needle) || seen.has(key)) continue;
-        out.push(candidate);
-        seen.add(key);
-        if (out.length >= MAX_ITEMS) break;
+        if (key === needle || seen.has(key)) continue;
+        if (key.startsWith(needle)) {
+            prefixMatches.push(candidate);
+            seen.add(key);
+            if (prefixMatches.length >= MAX_ITEMS) break;
+        } else if (allowContains && needle.length > 0 && key.includes(needle)) {
+            containsMatches.push(candidate);
+            seen.add(key);
+        }
     }
-    return out;
+    return [...prefixMatches, ...containsMatches].slice(0, MAX_ITEMS);
 }
 
 function makeSuggestion(
@@ -205,7 +211,7 @@ export function suggestSmartType(
         if (open >= 0) {
             return makeSuggestion(open, filter(lists.characterExtensions, text.slice(open)), "Extension", false);
         }
-        return makeSuggestion(0, filter(index.characters, text), "Character", false);
+        return makeSuggestion(0, filter(index.characters, text, true), "Character", false);
     }
 
     if (element === "sceneHeading") {
@@ -216,7 +222,12 @@ export function suggestSmartType(
         }
         const chain = matchScenePrefixChain(text, lists.scenePrefixes);
         if (!chain.length) {
-            return makeSuggestion(0, filter(lists.scenePrefixes, text), "Scene Type", true);
+            const prefixMatches = filter(lists.scenePrefixes, text);
+            if (prefixMatches.length > 0) {
+                return makeSuggestion(0, prefixMatches, "Scene Type", true);
+            }
+            // allow matching established locations even when no INT./EXT. prefix was typed yet
+            return makeSuggestion(0, filter(index.locations, text, true), "Location", true);
         }
         const last = chain[chain.length - 1]!;
         const from = last.to;
@@ -229,7 +240,12 @@ export function suggestSmartType(
         const prefixes = last.standard ? [] : lists.scenePrefixes;
         const prefixItems = filter([...continuations, ...prefixes], text.slice(from));
         if (prefixItems.length) {
-            return makeSuggestion(from, filter([...prefixItems, ...index.locations], text.slice(from)), "Location", true);
+            const locItems = filter(index.locations, text.slice(from), true);
+            const combined = [...prefixItems];
+            for (const loc of locItems) {
+                if (!combined.includes(loc)) combined.push(loc);
+            }
+            return makeSuggestion(from, combined.slice(0, MAX_ITEMS), "Location", true);
         }
 
         for (let dot = text.indexOf(".", from); dot >= 0; dot = text.indexOf(".", dot + 1)) {
@@ -240,7 +256,7 @@ export function suggestSmartType(
             if (times.length) return makeSuggestion(timeFrom, times, "Time of Day", true);
         }
 
-        return makeSuggestion(from, filter(index.locations, text.slice(from)), "Location", true);
+        return makeSuggestion(from, filter(index.locations, text.slice(from), true), "Location", true);
     }
 
     if (element === "shot") {

@@ -303,6 +303,7 @@ function ScreenplayEditorContent() {
     const [suggestionCoords, setSuggestionCoords] = useState<{ top: number; left: number } | null>(null);
 
     const smartTypeIndexRef = useRef<ScriptIndex>(emptyScriptIndex());
+    const smartTypeIndexBlockRef = useRef<number | null>(null);
     const smartTypeHiddenForRef = useRef<string | null>(null);
     const suggestionsStateRef = useRef<{
         isOpen: boolean;
@@ -722,6 +723,7 @@ function ScreenplayEditorContent() {
 
         const excludePos = ed.state.selection.$from.depth >= 1 ? ed.state.selection.$from.before(1) : null;
         smartTypeIndexRef.current = buildScriptIndex(collectScriptBlocks(ed.state.doc, excludePos));
+        smartTypeIndexBlockRef.current = excludePos;
     }, []);
 
     const getCursorCoords = (ed: NonNullable<typeof editor>) => {
@@ -779,11 +781,12 @@ function ScreenplayEditorContent() {
         }
 
         const blockPos = $from.depth >= 1 ? $from.before(1) : null;
-        const index =
-            smartTypeIndexRef.current.characters.length || smartTypeIndexRef.current.locations.length
-                ? smartTypeIndexRef.current
-                : buildScriptIndex(collectScriptBlocks(ed.state.doc, blockPos));
-        smartTypeIndexRef.current = index;
+        // rebuild index immediately on entering a new block so just-written characters/locations show up right away
+        if (smartTypeIndexBlockRef.current !== blockPos) {
+            smartTypeIndexRef.current = buildScriptIndex(collectScriptBlocks(ed.state.doc, blockPos));
+            smartTypeIndexBlockRef.current = blockPos;
+        }
+        const index = smartTypeIndexRef.current;
 
         const result = suggestSmartType(currentType, text, $from.parentOffset, index);
         if (result) {
@@ -847,6 +850,22 @@ function ScreenplayEditorContent() {
         suggestionsStateRef.current.items = [];
         suggestionsStateRef.current.userInteracted = false;
         setShowSuggestions(false);
+    }, []);
+
+    const handleRepositionSuggestions = useCallback(() => {
+        const ed = editorRef.current;
+        if (!ed || !suggestionsStateRef.current.isOpen) return;
+        const coords = getCursorCoords(ed);
+        const vpHeight = window.visualViewport?.height ?? window.innerHeight;
+        if (!coords || coords.top < 0 || coords.top > vpHeight) {
+            suggestionsStateRef.current.isOpen = false;
+            suggestionsStateRef.current.items = [];
+            suggestionsStateRef.current.userInteracted = false;
+            setShowSuggestions(false);
+            return;
+        }
+        suggestionsStateRef.current.coords = coords;
+        setSuggestionCoords(coords);
     }, []);
 
     const handleSelectSuggestion = useCallback(
@@ -2919,6 +2938,7 @@ function ScreenplayEditorContent() {
                     }}
                     onSelect={handleSelectSuggestion}
                     onClose={handleCloseSuggestions}
+                    onReposition={handleRepositionSuggestions}
                 />
 
                 {/* Right Drawers */}
