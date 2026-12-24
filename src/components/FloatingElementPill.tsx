@@ -15,7 +15,7 @@ const ELEMENT_INFO: Record<string, { label: string; nextEnter: string; nextTab: 
     sceneHeading: {
         label: "Scene Heading",
         nextEnter: "Action",
-        nextTab: "Action",
+        nextTab: "Shot",
         color: "text-cyan-400",
         dotColor: "bg-cyan-400"
     },
@@ -42,7 +42,7 @@ const ELEMENT_INFO: Record<string, { label: string; nextEnter: string; nextTab: 
     },
     dialogue: {
         label: "Dialogue",
-        nextEnter: "Character",
+        nextEnter: "Action",
         nextTab: "Parenthetical",
         color: "text-emerald-400",
         dotColor: "bg-emerald-400"

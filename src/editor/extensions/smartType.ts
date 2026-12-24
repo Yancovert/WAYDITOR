@@ -69,11 +69,27 @@ export function isNonLatinComposition(composing: boolean, text: string): boolean
     return composing && NON_LATIN_INPUT.test(text);
 }
 
-export function smartTypeKeyAction(requireNavigation: boolean, navigated: boolean, key: string): SmartTypeKeyAction {
+export interface SmartTypeKeyModifiers {
+    shift?: boolean;
+    ctrl?: boolean;
+    meta?: boolean;
+    alt?: boolean;
+}
+
+export function smartTypeKeyAction(
+    requireNavigation: boolean,
+    navigated: boolean,
+    key: string,
+    modifiers: SmartTypeKeyModifiers = {}
+): SmartTypeKeyAction {
+    if (modifiers.ctrl || modifiers.meta || modifiers.alt) return "pass";
+    if (key === "Escape") return "dismiss";
+    if (modifiers.shift) return "pass";
     if (key === "ArrowDown") return "down";
     if (key === "ArrowUp") return "up";
-    if (key === "Escape") return "dismiss";
-    if (key === "Enter" || key === "Tab") {
+    // popup always shows a tab hint on row 0, so plain tab accepts instead of falling through to TAB_CYCLE
+    if (key === "Tab") return "accept";
+    if (key === "Enter") {
         return requireNavigation && !navigated ? "pass" : "accept";
     }
     return "pass";

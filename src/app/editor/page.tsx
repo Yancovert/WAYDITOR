@@ -324,7 +324,7 @@ function ScreenplayEditorContent() {
         userInteracted: false
     });
 
-    const handleSelectSuggestionRef = useRef<(item: string) => void>(() => {});
+    const handleSelectSuggestionRef = useRef<(item: string, opts?: { advance?: boolean }) => void>(() => {});
     const analyzeScriptRef = useRef<(ed: any) => void>(() => {});
     const updateActiveSuggestionsRef = useRef<(ed: any) => void>(() => {});
 
@@ -473,7 +473,12 @@ function ScreenplayEditorContent() {
                 if (isNonLatinComposition(event.isComposing || event.keyCode === 229, event.key)) return false;
                 if (suggestionsStateRef.current.isOpen && suggestionsStateRef.current.items.length > 0) {
                     const st = suggestionsStateRef.current;
-                    const action = smartTypeKeyAction(st.requireNavigation, st.userInteracted, event.key);
+                    const action = smartTypeKeyAction(st.requireNavigation, st.userInteracted, event.key, {
+                        shift: event.shiftKey,
+                        ctrl: event.ctrlKey,
+                        meta: event.metaKey,
+                        alt: event.altKey
+                    });
                     if (action === "down" || action === "up") {
                         event.preventDefault();
                         const nextIdx = smartTypeMove(st.index, st.userInteracted, st.requireNavigation, action, st.items.length);
@@ -486,7 +491,7 @@ function ScreenplayEditorContent() {
                         const selectedItem = st.items[st.index];
                         if (selectedItem) {
                             event.preventDefault();
-                            handleSelectSuggestionRef.current(selectedItem);
+                            handleSelectSuggestionRef.current(selectedItem, { advance: event.key !== "Tab" });
                             return true;
                         }
                     }
@@ -823,7 +828,7 @@ function ScreenplayEditorContent() {
     }, []);
 
     const handleSelectSuggestion = useCallback(
-        (item: string) => {
+        (item: string, opts?: { advance?: boolean }) => {
             if (!editor) return;
             const { state } = editor;
             const { $from } = state.selection;
@@ -837,16 +842,17 @@ function ScreenplayEditorContent() {
             const finalText = parentNode.textContent.slice(0, fromOffset) + item;
             smartTypeHiddenForRef.current = finalText;
 
+            const shouldAdvance = opts?.advance ?? true;
             let advanceToType: string | undefined;
             let insertText = item;
-            if (currentType === "character") {
+            if (shouldAdvance && currentType === "character") {
                 advanceToType = "dialogue";
-            } else if (currentType === "sceneHeading" && acceptedTitle === "Time of Day") {
+            } else if (shouldAdvance && currentType === "sceneHeading" && acceptedTitle === "Time of Day") {
                 advanceToType = "action";
             } else if (currentType === "sceneHeading" && acceptedTitle === "Location" && !item.endsWith(" ")) {
                 insertText = `${item} - `;
                 smartTypeHiddenForRef.current = parentNode.textContent.slice(0, fromOffset) + insertText;
-            } else if (currentType === "transition") {
+            } else if (shouldAdvance && currentType === "transition") {
                 advanceToType = "sceneHeading";
             }
 
