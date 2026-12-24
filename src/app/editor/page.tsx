@@ -53,6 +53,24 @@ import { TitlePage, type TitlePageData } from "@/components/TitlePage";
 import { InsertImageDialog } from "@/components/InsertImageDialog";
 import { MobileKeyboardToolbar } from "@/components/MobileKeyboardToolbar";
 import { MobileFormatRail } from "@/components/MobileFormatRail";
+import { GrammarCheck, grammarPluginKey } from "@/editor/extensions/GrammarCheck";
+import { GrammarPopover } from "@/components/GrammarPopover";
+import { GrammarDrawer } from "@/components/GrammarDrawer";
+import {
+    HarperClient,
+    applyAllGrammarFixes,
+    applyGrammarSuggestion,
+    buildLintableBlocks,
+    collectDocCharacterNames,
+    extractScriptWhitelist,
+    isRangeInsideActiveWord,
+    loadCustomDictionary,
+    loadIgnoredLintsJson,
+    saveCustomDictionary,
+    saveIgnoredLintsJson,
+    type GrammarIssue,
+    type GrammarSuggestion
+} from "@/lib/grammar";
 import { AuthProvider, useWayditorAuth } from "@/components/AuthProvider";
 import {
     LEGACY_STASH_STORAGE_KEY,
@@ -142,6 +160,19 @@ function ScreenplayEditorContent() {
     const [isStashOpen, setIsStashOpen] = useState(false);
     const [isHistoryOpen, setIsHistoryOpen] = useState(false);
     const [isNotesOpen, setIsNotesOpen] = useState(false);
+    const [isGrammarOpen, setIsGrammarOpen] = useState(false);
+    const [grammarIssues, setGrammarIssues] = useState<GrammarIssue[]>([]);
+    const [grammarLoading, setGrammarLoading] = useState(false);
+    const [grammarError, setGrammarError] = useState<string | null>(null);
+    const [activeGrammar, setActiveGrammar] = useState<{ issue: GrammarIssue; rect: DOMRect } | null>(null);
+    const [customWords, setCustomWords] = useState<string[]>([]);
+    const [hasIgnoredGrammar, setHasIgnoredGrammar] = useState(false);
+    const harperRef = useRef<HarperClient | null>(null);
+    const grammarRunRef = useRef(0);
+    const grammarTimerRef = useRef<number | null>(null);
+    const lastTypedRef = useRef(0);
+    const scheduleGrammarRef = useRef<(delayMs?: number) => void>(() => {});
+    const onActivateGrammarRef = useRef<(issue: GrammarIssue, rect: DOMRect) => void>(() => {});
     const [prefs, setPrefs] = useState<EditorPrefs>(DEFAULT_PREFS);
     const zoomRef = useRef(DEFAULT_PREFS.zoom || 1);
     const scrollRef = useRef<HTMLElement>(null);
@@ -387,6 +418,9 @@ function ScreenplayEditorContent() {
             SceneNumbers,
             ScreenplayPagination,
             ScreenplayKeymap,
+            GrammarCheck.configure({
+                onActivateIssue: (issue, rect) => onActivateGrammarRef.current(issue, rect)
+            }),
             ArcPasteHandler,
             Placeholder.configure({
                 placeholder: ({ node }) => {
@@ -567,6 +601,10 @@ function ScreenplayEditorContent() {
             const blockEnd = sel.$from.depth >= 1 ? sel.$from.after(1) : ed.state.doc.content.size;
             if (isLocalSmartTypeUpdate(transaction, blockStart, blockEnd)) {
                 updateActiveSuggestionsRef.current(ed);
+            }
+            if (transaction.docChanged) {
+                lastTypedRef.current = Date.now();
+                scheduleGrammarRef.current(600);
             }
             updateActiveBlockRef.current(ed);
         },
@@ -885,6 +923,234 @@ function ScreenplayEditorContent() {
             editor.off("selectionUpdate", syncScroll);
         };
     }, [editor, prefs.typewriterScroll]);
+
+    const scriptWhitelist = useMemo(() => extractScriptWhitelist(characters), [characters]);
+
+    const pushGrammarIssuesToEditor = useCallback((ed: typeof editor, nextIssues: GrammarIssue[]) => {
+        if (!ed || ed.isDestroyed) return;
+        const tr = ed.state.tr.setMeta(grammarPluginKey, { issues: nextIssues }).setMeta("addToHistory", false);
+        ed.view.dispatch(tr);
+    }, []);
+
+    const runGrammarCheck = useCallback(async () => {
+        const ed = editorRef.current;
+        const client = harperRef.current;
+        if (!ed || ed.isDestroyed || !client || !prefs.grammarCheck || isReadOnlyRef.current) return;
+        if (isComposingRef.current) {
+            scheduleGrammarRef.current(500);
+            return;
+        }
+        const runId = ++grammarRunRef.current;
+        try {
+            // read character names straight from the live doc so new cues are whitelisted before debounced React state updates
+            const liveWhitelist = extractScriptWhitelist(collectDocCharacterNames(ed.state.doc));
+            const liveCustom = loadCustomDictionary();
+            await client.syncWords(liveWhitelist, liveCustom);
+
+            const blocks = buildLintableBlocks(ed.state.doc);
+            const allIssues = await client.lintBlocks(blocks);
+            if (runId !== grammarRunRef.current || ed.isDestroyed) return;
+
+            const allowedWords = new Set<string>([
+                ...liveWhitelist.map((w) => w.toLowerCase()),
+                ...liveCustom.map((w) => w.toLowerCase())
+            ]);
+            const filteredByDict = allIssues.filter((issue) => {
+                if (issue.category !== "spelling") return true;
+                return !allowedWords.has(issue.problemText.trim().toLowerCase());
+            });
+
+            const cursorPos = ed.state.selection.head;
+            const activelyTyping = Date.now() - lastTypedRef.current < 1200;
+            const visible = activelyTyping
+                ? filteredByDict.filter((issue) => !isRangeInsideActiveWord(issue.from, issue.to, cursorPos, true))
+                : filteredByDict;
+
+            setGrammarIssues(visible);
+            pushGrammarIssuesToEditor(ed, visible);
+
+            // re-run once typing pause clears so the just-typed word gets checked cleanly
+            if (activelyTyping && visible.length !== filteredByDict.length) {
+                const remaining = Math.max(200, 1250 - (Date.now() - lastTypedRef.current));
+                scheduleGrammarRef.current(remaining);
+            }
+        } catch (err) {
+            if (runId !== grammarRunRef.current) return;
+            setGrammarError(err instanceof Error ? err.message : "Offline grammar check failed.");
+        }
+    }, [prefs.grammarCheck, pushGrammarIssuesToEditor]);
+
+    const scheduleGrammarCheck = useCallback(
+        (delayMs = 550) => {
+            if (grammarTimerRef.current !== null) window.clearTimeout(grammarTimerRef.current);
+            grammarTimerRef.current = window.setTimeout(() => {
+                grammarTimerRef.current = null;
+                void runGrammarCheck();
+            }, delayMs);
+        },
+        [runGrammarCheck]
+    );
+
+    useEffect(() => {
+        scheduleGrammarRef.current = scheduleGrammarCheck;
+    }, [scheduleGrammarCheck]);
+
+    useEffect(() => {
+        onActivateGrammarRef.current = (issue, rect) => {
+            setActiveGrammar({ issue, rect });
+        };
+    }, []);
+
+    useEffect(() => {
+        const storedWords = loadCustomDictionary();
+        setCustomWords(storedWords);
+        setHasIgnoredGrammar(Boolean(loadIgnoredLintsJson()));
+    }, []);
+
+    // spin up dedicated Harper worker only when grammar check is enabled
+    useEffect(() => {
+        if (!editor || !mounted) return;
+        if (!prefs.grammarCheck) {
+            if (grammarTimerRef.current !== null) {
+                window.clearTimeout(grammarTimerRef.current);
+                grammarTimerRef.current = null;
+            }
+            grammarRunRef.current += 1;
+            harperRef.current?.dispose();
+            harperRef.current = null;
+            setGrammarIssues([]);
+            setGrammarLoading(false);
+            setGrammarError(null);
+            setActiveGrammar(null);
+            pushGrammarIssuesToEditor(editor, []);
+            return;
+        }
+
+        let cancelled = false;
+        const client = new HarperClient();
+        harperRef.current = client;
+        setGrammarLoading(true);
+        setGrammarError(null);
+
+        client
+            .init(prefs.grammarDialect, scriptWhitelist, loadCustomDictionary(), loadIgnoredLintsJson())
+            .then(() => {
+                if (cancelled) return;
+                setGrammarLoading(false);
+                scheduleGrammarCheck(150);
+            })
+            .catch((err) => {
+                if (cancelled) return;
+                setGrammarLoading(false);
+                setGrammarError(err instanceof Error ? err.message : "Could not load offline grammar engine.");
+            });
+
+        return () => {
+            cancelled = true;
+            if (grammarTimerRef.current !== null) {
+                window.clearTimeout(grammarTimerRef.current);
+                grammarTimerRef.current = null;
+            }
+            client.dispose();
+            if (harperRef.current === client) {
+                harperRef.current = null;
+            }
+        };
+        // dialect and wordlist changes are handled incrementally in the effect below
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [editor, mounted, prefs.grammarCheck]);
+
+    useEffect(() => {
+        const client = harperRef.current;
+        if (!client || !prefs.grammarCheck) return;
+        client
+            .setDialect(prefs.grammarDialect)
+            .then(() => scheduleGrammarCheck(120))
+            .catch(() => {});
+    }, [prefs.grammarDialect, prefs.grammarCheck, scheduleGrammarCheck]);
+
+    useEffect(() => {
+        const client = harperRef.current;
+        if (!client || !prefs.grammarCheck) return;
+        client
+            .syncWords(scriptWhitelist, customWords)
+            .then(() => scheduleGrammarCheck(150))
+            .catch(() => {});
+    }, [scriptWhitelist, customWords, prefs.grammarCheck, scheduleGrammarCheck]);
+
+    const handleApplyGrammarSuggestion = useCallback(
+        (issue: GrammarIssue, suggestion: GrammarSuggestion) => {
+            if (!editor || isReadOnly) return;
+            applyGrammarSuggestion(editor, issue, suggestion);
+            setActiveGrammar(null);
+            scheduleGrammarCheck(180);
+        },
+        [editor, isReadOnly, scheduleGrammarCheck]
+    );
+
+    const handleFixAllGrammar = useCallback(
+        (issuesToFix: GrammarIssue[]) => {
+            if (!editor || isReadOnly) return;
+            applyAllGrammarFixes(editor, issuesToFix);
+            setActiveGrammar(null);
+            scheduleGrammarCheck(180);
+        },
+        [editor, isReadOnly, scheduleGrammarCheck]
+    );
+
+    const handleIgnoreGrammar = useCallback(
+        async (issue: GrammarIssue) => {
+            const client = harperRef.current;
+            setActiveGrammar(null);
+            if (!client) return;
+            const json = await client.ignoreHash(issue.contextHash).catch(() => null);
+            if (json !== null) {
+                saveIgnoredLintsJson(json);
+                setHasIgnoredGrammar(true);
+            }
+            scheduleGrammarCheck(80);
+        },
+        [scheduleGrammarCheck]
+    );
+
+    const handleAddCustomWord = useCallback((word: string) => {
+        setActiveGrammar(null);
+        setCustomWords((prev) => saveCustomDictionary([...prev, word]));
+    }, []);
+
+    const handleRemoveCustomWord = useCallback((word: string) => {
+        setCustomWords((prev) => saveCustomDictionary(prev.filter((w) => w !== word)));
+    }, []);
+
+    const handleResetIgnoredGrammar = useCallback(async () => {
+        const client = harperRef.current;
+        saveIgnoredLintsJson(null);
+        setHasIgnoredGrammar(false);
+        if (client) {
+            await client.clearIgnored().catch(() => {});
+            scheduleGrammarCheck(120);
+        }
+    }, [scheduleGrammarCheck]);
+
+    const handleJumpToGrammarIssue = useCallback(
+        (issue: GrammarIssue) => {
+            if (!editor || editor.isDestroyed) return;
+            const maxPos = editor.state.doc.content.size;
+            const from = Math.max(1, Math.min(issue.from, maxPos));
+            const to = Math.max(from, Math.min(issue.to, maxPos));
+            editor.chain().focus().setTextSelection({ from, to }).scrollIntoView().run();
+        },
+        [editor]
+    );
+
+    const grammarDotClass = useMemo(() => {
+        if (grammarLoading) return "bg-zinc-400 animate-pulse";
+        if (grammarError) return "bg-rose-500";
+        if (grammarIssues.some((i) => i.category === "spelling")) return "bg-rose-400";
+        if (grammarIssues.some((i) => i.category === "grammar")) return "bg-blue-400";
+        if (grammarIssues.some((i) => i.category === "style")) return "bg-amber-400";
+        return "bg-emerald-400";
+    }, [grammarIssues, grammarLoading, grammarError]);
 
     // move selected text or current paragraph into the stash buffer
     const handleStashCut = useCallback(() => {
@@ -2638,6 +2904,26 @@ function ScreenplayEditorContent() {
                     <NotesDrawer scriptId={scriptId} isOpen={isNotesOpen} onClose={() => setIsNotesOpen(false)} />
                 )}
 
+                {!isFocusMode && prefs.grammarCheck && (
+                    <GrammarDrawer
+                        isOpen={isGrammarOpen}
+                        onClose={() => setIsGrammarOpen(false)}
+                        issues={grammarIssues}
+                        isLoading={grammarLoading}
+                        error={grammarError}
+                        customWords={customWords}
+                        whitelistCount={scriptWhitelist.length}
+                        hasIgnored={hasIgnoredGrammar}
+                        onJumpToIssue={handleJumpToGrammarIssue}
+                        onApply={handleApplyGrammarSuggestion}
+                        onFixAll={handleFixAllGrammar}
+                        onIgnore={(issue) => void handleIgnoreGrammar(issue)}
+                        onAddWord={handleAddCustomWord}
+                        onRemoveWord={handleRemoveCustomWord}
+                        onResetIgnored={() => void handleResetIgnoredGrammar()}
+                    />
+                )}
+
                 {!isFocusMode && (
                     <VersionHistoryDrawer
                         versions={versions}
@@ -2672,7 +2958,19 @@ function ScreenplayEditorContent() {
                         editor={editor}
                         isOpen={findReplaceOpen}
                         onClose={() => setFindReplaceOpen(false)}
-                        drawerOffset={isHistoryOpen || isStashOpen}
+                        drawerOffset={isHistoryOpen || isStashOpen || isGrammarOpen}
+                    />
+                )}
+
+                {/* Inline Grammar Quick-Fix Popover */}
+                {prefs.grammarCheck && !isReadOnly && (
+                    <GrammarPopover
+                        issue={activeGrammar?.issue ?? null}
+                        anchorRect={activeGrammar?.rect ?? null}
+                        onApply={handleApplyGrammarSuggestion}
+                        onIgnore={(issue) => void handleIgnoreGrammar(issue)}
+                        onAddToDict={handleAddCustomWord}
+                        onClose={() => setActiveGrammar(null)}
                     />
                 )}
 
@@ -2705,7 +3003,33 @@ function ScreenplayEditorContent() {
 
                 {/* Bottom-Right Status Capsule */}
                 {!isFocusMode && layoutMode !== "beatboard" && layoutMode !== "outline" && (
-                    <div className="no-print fixed bottom-[calc(3.6rem+var(--vv-bottom,0px)+env(safe-area-inset-bottom))] md:bottom-5 right-3 md:right-6 z-30 flex items-center gap-2 px-2.5 md:px-3 py-1 md:py-1.5 bg-[#16171a]/95 hover:bg-[#212326] border border-[#33353a] rounded-full text-[11px] md:text-xs font-mono text-zinc-400 shadow-xl backdrop-blur-md select-none transition-colors">
+                    <div
+                        className={`no-print fixed bottom-[calc(3.6rem+var(--vv-bottom,0px)+env(safe-area-inset-bottom))] md:bottom-5 z-30 flex items-center gap-2 px-2.5 md:px-3 py-1 md:py-1.5 bg-[#16171a]/95 hover:bg-[#212326] border border-[#33353a] rounded-full text-[11px] md:text-xs font-mono text-zinc-400 shadow-xl backdrop-blur-md select-none transition-all ${
+                            isGrammarOpen || isNotesOpen || isHistoryOpen || isStashOpen
+                                ? "right-3 md:right-[21.5rem] lg:right-[23.5rem]"
+                                : "right-3 md:right-6"
+                        }`}
+                    >
+                        {prefs.grammarCheck && !isReadOnly && (
+                            <>
+                                <button
+                                    type="button"
+                                    onClick={() => setIsGrammarOpen((v) => !v)}
+                                    aria-label={
+                                        grammarLoading
+                                            ? "Loading grammar checker"
+                                            : `${grammarIssues.length} grammar or spelling issues. Open grammar drawer.`
+                                    }
+                                    aria-expanded={isGrammarOpen}
+                                    title={grammarError || "Open offline grammar check"}
+                                    className="inline-flex items-center gap-1.5 text-zinc-200 hover:text-white transition-colors"
+                                >
+                                    <span className={`w-2 h-2 rounded-full shrink-0 ${grammarDotClass}`} aria-hidden="true" />
+                                    <span className="font-semibold">{grammarLoading ? "..." : grammarIssues.length}</span>
+                                </button>
+                                <span className="text-zinc-600">|</span>
+                            </>
+                        )}
                         <span className="hidden sm:inline">{wordCount} words</span>
                         <span className="hidden sm:inline text-zinc-400">|</span>
                         <span className="text-zinc-200 font-semibold">

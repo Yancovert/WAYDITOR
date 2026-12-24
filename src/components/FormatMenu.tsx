@@ -2,7 +2,7 @@
 
 import React, { useState, useRef, useEffect } from "react";
 import { SlidersHorizontal, ChevronDown } from "lucide-react";
-import { SCRIPT_FONTS, type EditorPrefs, type PaperSize, type ScriptFontId } from "@/lib/prefs";
+import { GRAMMAR_DIALECTS, SCRIPT_FONTS, type EditorPrefs, type GrammarDialect, type PaperSize, type ScriptFontId } from "@/lib/prefs";
 
 interface FormatMenuProps {
     prefs: EditorPrefs;
@@ -119,6 +119,50 @@ export function FormatMenu({ prefs, onChange }: FormatMenuProps) {
                             {prefs.typewriterScroll ? "On" : "Off"}
                         </span>
                     </button>
+
+                    <div className="pt-2 border-t border-[#33353a] space-y-2">
+                        <button
+                            type="button"
+                            onClick={() => onChange({ grammarCheck: !prefs.grammarCheck })}
+                            aria-pressed={prefs.grammarCheck}
+                            className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-[#16171a] border border-[#33353a] hover:border-zinc-500 transition-colors"
+                        >
+                            <span>Grammar check (offline)</span>
+                            <span
+                                className={`text-[10px] font-mono uppercase px-1.5 py-0.5 rounded ${
+                                    prefs.grammarCheck ? "bg-[#4c8aec]/20 text-[#60a5fa]" : "text-zinc-500"
+                                }`}
+                            >
+                                {prefs.grammarCheck ? "On" : "Off"}
+                            </span>
+                        </button>
+
+                        {prefs.grammarCheck && (
+                            <div>
+                                <label
+                                    htmlFor="wayditor-grammar-dialect"
+                                    className="block text-[10px] font-mono uppercase tracking-wider text-zinc-400 mb-1"
+                                >
+                                    English dialect
+                                </label>
+                                <div className="relative">
+                                    <select
+                                        id="wayditor-grammar-dialect"
+                                        value={prefs.grammarDialect}
+                                        onChange={(e) => onChange({ grammarDialect: e.target.value as GrammarDialect })}
+                                        className="w-full appearance-none pl-2.5 pr-7 py-1.5 bg-[#16171a] border border-[#33353a] rounded-lg text-xs text-zinc-100 focus:outline-none focus:border-[#4c8aec] cursor-pointer"
+                                    >
+                                        {GRAMMAR_DIALECTS.map((d) => (
+                                            <option key={d.id} value={d.id} className="bg-[#16171a] text-zinc-100">
+                                                {d.label}
+                                            </option>
+                                        ))}
+                                    </select>
+                                    <ChevronDown className="w-3.5 h-3.5 text-zinc-400 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" />
+                                </div>
+                            </div>
+                        )}
+                    </div>
                 </div>
             )}
         </div>
