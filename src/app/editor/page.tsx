@@ -1985,6 +1985,7 @@ function ScreenplayEditorContent() {
         const flushPending = () => {
             const ed = editorRef.current;
             if (!ed || ed.isDestroyed || isReadOnlyRef.current || !isHydratedRef.current) return;
+            const hadPending = debouncedPersistRef.current !== null || debouncedSaveRef.current !== null || dirtyRef.current;
             if (debouncedPersistRef.current) {
                 clearTimeout(debouncedPersistRef.current);
                 debouncedPersistRef.current = null;
@@ -1993,6 +1994,8 @@ function ScreenplayEditorContent() {
                 clearTimeout(debouncedSaveRef.current);
                 debouncedSaveRef.current = null;
             }
+            // skip pushing unchanged docs on background/close so an idle device never clobbers newer remote edits
+            if (!hadPending) return;
             try {
                 const json = ed.getJSON();
                 localStorage.setItem(currentStorageKeyRef.current, JSON.stringify(json));
