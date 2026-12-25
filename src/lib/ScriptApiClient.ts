@@ -43,6 +43,7 @@ interface ServerCache extends LocalStore {
     cacheKey: string;
     pendingScriptPushes: string[];
     pendingScriptDeletes: string[];
+    pendingVersionPushes: Record<string, string[]>;
     dirtyShelfIds: string[];
     pendingShelfDeletes: string[];
     lastSyncedAt: string | null;
@@ -71,6 +72,7 @@ function emptyServerCache(cacheKey = ""): ServerCache {
         shelves: [],
         pendingScriptPushes: [],
         pendingScriptDeletes: [],
+        pendingVersionPushes: {},
         dirtyShelfIds: [],
         pendingShelfDeletes: [],
         lastSyncedAt: null
@@ -255,6 +257,10 @@ function parseCombinedFromLegacyBlob(parsed: any, auth: WayditorAuthState): Comb
                   shelves: Array.isArray(rawCache.shelves) ? rawCache.shelves : [],
                   pendingScriptPushes: Array.isArray(rawCache.pendingScriptPushes) ? rawCache.pendingScriptPushes : [],
                   pendingScriptDeletes: Array.isArray(rawCache.pendingScriptDeletes) ? rawCache.pendingScriptDeletes : [],
+                  pendingVersionPushes:
+                      rawCache.pendingVersionPushes && typeof rawCache.pendingVersionPushes === "object"
+                          ? rawCache.pendingVersionPushes
+                          : {},
                   dirtyShelfIds: Array.isArray(rawCache.dirtyShelfIds) ? rawCache.dirtyShelfIds : [],
                   pendingShelfDeletes: Array.isArray(rawCache.pendingShelfDeletes) ? rawCache.pendingShelfDeletes : [],
                   lastSyncedAt: rawCache.lastSyncedAt || null
@@ -335,6 +341,10 @@ async function readStorage(): Promise<CombinedStorage> {
                       shelves: Array.isArray(cacheParsed.shelves) ? cacheParsed.shelves : [],
                       pendingScriptPushes: Array.isArray(cacheParsed.pendingScriptPushes) ? cacheParsed.pendingScriptPushes : [],
                       pendingScriptDeletes: Array.isArray(cacheParsed.pendingScriptDeletes) ? cacheParsed.pendingScriptDeletes : [],
+                      pendingVersionPushes:
+                          cacheParsed.pendingVersionPushes && typeof cacheParsed.pendingVersionPushes === "object"
+                              ? cacheParsed.pendingVersionPushes
+                              : {},
                       dirtyShelfIds: Array.isArray(cacheParsed.dirtyShelfIds) ? cacheParsed.dirtyShelfIds : [],
                       pendingShelfDeletes: Array.isArray(cacheParsed.pendingShelfDeletes) ? cacheParsed.pendingShelfDeletes : [],
                       lastSyncedAt: cacheParsed.lastSyncedAt || null
@@ -622,6 +632,12 @@ export const ScriptApiClient = {
             Reflect.deleteProperty(snap.personal.versions, id);
             snap.serverCache.scripts.push(updated);
             snap.serverCache.versions[id] = [...(snap.serverCache.versions[id] ?? []), ...movedVersions];
+            if (movedVersions.length > 0) {
+                const existingPending = snap.serverCache.pendingVersionPushes[id] ?? [];
+                let nextPending = existingPending;
+                for (const v of movedVersions) nextPending = addUnique(nextPending, v.id);
+                snap.serverCache.pendingVersionPushes[id] = nextPending;
+            }
             snap.serverCache.pendingScriptPushes = addUnique(snap.serverCache.pendingScriptPushes, id);
         } else {
             // moved from server back to local only
@@ -872,12 +888,30 @@ export const ScriptApiClient = {
                         throw new Error(`Push failed for "${local.title}" (HTTP ${pushRes.status}).`);
                     }
                     const saved = normalizeScript(await pushRes.json(), "server");
-                    // also upload any locally queued version snapshots if server doesn't have them yet
-                    for (const v of cache.versions[local.id] ?? []) {
-                        await authedFetch(auth, `/api/scripts/${encodeURIComponent(local.id)}/versions`, {
-                            method: "POST",
-                            body: JSON.stringify(v)
-                        }).catch(() => {});
+                    // upload only queued offline/moved snapshots so sync never re-posts full version history every cycle
+                    const queuedVerIds = cache.pendingVersionPushes[local.id] ?? [];
+                    if (queuedVerIds.length > 0) {
+                        const queuedSet = new Set(queuedVerIds);
+                        const sentVerIds = new Set<string>();
+                        const remainingVerIds = new Set<string>(queuedVerIds);
+                        for (const v of cache.versions[local.id] ?? []) {
+                            if (!queuedSet.has(v.id)) continue;
+                            const vRes = await authedFetch(auth, `/api/scripts/${encodeURIComponent(local.id)}/versions`, {
+                                method: "POST",
+                                body: JSON.stringify(v)
+                            }).catch(() => null);
+                            if (vRes?.ok) {
+                                sentVerIds.add(v.id);
+                                remainingVerIds.delete(v.id);
+                            }
+                        }
+                        const liveQueued = cache.pendingVersionPushes[local.id] ?? [];
+                        const nextQueued = liveQueued.filter((vid) => remainingVerIds.has(vid) || !sentVerIds.has(vid));
+                        if (nextQueued.length > 0) {
+                            cache.pendingVersionPushes[local.id] = nextQueued;
+                        } else {
+                            Reflect.deleteProperty(cache.pendingVersionPushes, local.id);
+                        }
                     }
                     const liveIdx = cache.scripts.findIndex((s) => s.id === local.id);
                     const editedDuringSync = (localScriptRevs.get(local.id) ?? 0) !== snapRev;
@@ -989,10 +1023,23 @@ export const ScriptApiClient = {
             snap.serverCache.versions[scriptId] = list;
             await writeStorage(snap);
             if (isServerAuthenticated(auth)) {
-                await authedFetch(auth, `/api/scripts/${encodeURIComponent(scriptId)}/versions`, {
+                const vRes = await authedFetch(auth, `/api/scripts/${encodeURIComponent(scriptId)}/versions`, {
                     method: "POST",
                     body: JSON.stringify(version)
-                }).catch(() => {});
+                }).catch(() => null);
+                if (!vRes?.ok) {
+                    snap.serverCache.pendingVersionPushes[scriptId] = addUnique(
+                        snap.serverCache.pendingVersionPushes[scriptId] ?? [],
+                        version.id
+                    );
+                    await writeStorage(snap);
+                }
+            } else {
+                snap.serverCache.pendingVersionPushes[scriptId] = addUnique(
+                    snap.serverCache.pendingVersionPushes[scriptId] ?? [],
+                    version.id
+                );
+                await writeStorage(snap);
             }
             emitEvent(
                 {

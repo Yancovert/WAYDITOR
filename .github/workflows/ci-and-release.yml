@@ -54,12 +54,30 @@ jobs:
           cache: npm
       - uses: dtolnay/rust-toolchain@stable
       - run: npm ci
-      - run: npx tauri build --no-bundle
-      - run: bash scripts/pack-release.sh
+      - name: Build Linux AppImage and tarball
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if [ -n "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            npx tauri build --ci --bundles appimage
+          else
+            echo "::warning::TAURI_SIGNING_PRIVATE_KEY not set; building unsigned Linux AppImage"
+            npx tauri build --ci --bundles appimage --config '{"bundle":{"createUpdaterArtifacts":false}}'
+          fi
+          bash scripts/pack-release.sh
+          mkdir -p releases/appimage
+          cp src-tauri/target/release/bundle/appimage/*.AppImage releases/appimage/
+          if compgen -G "src-tauri/target/release/bundle/appimage/*.AppImage.sig" > /dev/null; then
+            cp src-tauri/target/release/bundle/appimage/*.AppImage.sig releases/appimage/
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: linux-and-server
-          path: releases/*.tar.gz
+          path: |
+            releases/*.tar.gz
+            releases/appimage/*
           if-no-files-found: error
 
   release-windows:
@@ -78,9 +96,17 @@ jobs:
       - run: npm ci
       - name: Build Windows NSIS installer
         shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           $winCfg = Join-Path $env:RUNNER_TEMP "tauri-win.json"
-          '{"bundle":{"targets":["nsis"]}}' | Set-Content -Encoding utf8NoBOM -Path $winCfg
+          if ([string]::IsNullOrEmpty($env:TAURI_SIGNING_PRIVATE_KEY)) {
+            Write-Warning "TAURI_SIGNING_PRIVATE_KEY not set; building unsigned Windows NSIS installer"
+            '{"bundle":{"targets":["nsis"],"createUpdaterArtifacts":false}}' | Set-Content -Encoding utf8NoBOM -Path $winCfg
+          } else {
+            '{"bundle":{"targets":["nsis"]}}' | Set-Content -Encoding utf8NoBOM -Path $winCfg
+          }
           npx tauri build --ci --bundles nsis --config $winCfg
           $setup = Get-ChildItem -Path "src-tauri/target/release/bundle/nsis" -Filter "*-setup.exe" | Select-Object -First 1
           if (-not $setup) {
@@ -91,11 +117,15 @@ jobs:
           New-Item -ItemType Directory -Force -Path "dist-windows" | Out-Null
           $outName = "wayditor-client-windows-x86_64-setup-${{ github.ref_name }}.exe"
           Copy-Item $setup.FullName (Join-Path "dist-windows" $outName)
+          $sig = "$($setup.FullName).sig"
+          if (Test-Path $sig) {
+            Copy-Item $sig (Join-Path "dist-windows" "$outName.sig")
+          }
           Get-ChildItem "dist-windows"
       - uses: actions/upload-artifact@v4
         with:
           name: windows-installer
-          path: dist-windows/*.exe
+          path: dist-windows/*
           if-no-files-found: error
 
   release-android:
@@ -175,10 +205,11 @@ jobs:
         with:
           path: releases
           merge-multiple: true
-      - name: Generate checksums
+      - name: Generate updater manifest and checksums
         run: |
+          node scripts/build-latest-json.mjs releases "${{ github.ref_name }}" "${{ github.repository }}"
           cd releases
-          sha256sum *.tar.gz *.exe *.apk > SHA256SUMS.txt
+          sha256sum *.tar.gz *.exe *.apk *.AppImage > SHA256SUMS.txt
           ls -lh
           cat SHA256SUMS.txt
       - name: Publish GitHub Release

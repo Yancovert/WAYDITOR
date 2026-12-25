@@ -16,6 +16,7 @@ import "@fontsource/space-mono/400.css";
 import "@fontsource/space-mono/400-italic.css";
 import "@fontsource/space-mono/700.css";
 import "./globals.css";
+import { UpdateBanner } from "@/components/UpdateBanner";
 
 export const metadata: Metadata = {
     title: { default: "WAYDITOR", template: "%s - WAYDITOR" },
@@ -46,6 +47,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
                     Skip to content
                 </a>
                 {children}
+                <UpdateBanner />
                 <div id="a11y-live-polite" role="status" aria-live="polite" aria-atomic="true" className="sr-only" />
                 <div id="a11y-live-assertive" role="alert" aria-live="assertive" aria-atomic="true" className="sr-only" />
             </body>
