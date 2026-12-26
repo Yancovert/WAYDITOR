@@ -208,4 +208,113 @@ describe("WAYDITOR auth and client storage isolation", () => {
         expect(localAfterLogout.map((s) => s.id)).toContain(keepLocal.id);
         expect(localAfterLogout.map((s) => s.id)).toContain(savedCopy.id);
     });
+
+    it("pulls newer server edits instead of overwriting, preserves conflicts in version history, and keeps pending pushes on 401", async () => {
+        const authMod = await import("./auth");
+        const clientMod = await import("./ScriptApiClient");
+
+        const signedIn = await authMod.setupServerAdmin({
+            serverUrl: baseUrl,
+            username: "writer1",
+            password: "strong-password-1"
+        });
+
+        // seed a synced script shared between two devices (phone + pc)
+        const docBase = { type: "doc", content: [{ type: "action", content: [{ type: "text", text: "base draft" }] }] };
+        const docPhone = { type: "doc", content: [{ type: "action", content: [{ type: "text", text: "phone rewrite" }] }] };
+        const docPcStale = { type: "doc", content: [{ type: "action", content: [{ type: "text", text: "pc offline edit" }] }] };
+
+        const created = await clientMod.ScriptApiClient.createScript({
+            title: "PASSE",
+            content: docBase,
+            scope: "server"
+        });
+        await clientMod.ScriptApiClient.syncWithServer();
+        const syncedInitial = await clientMod.ScriptApiClient.getScript(created.id);
+
+        // phone updates the server directly (newer server state)
+        const phonePush = await fetch(`${baseUrl}/api/scripts`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Authorization: `Bearer ${signedIn.token}` },
+            body: JSON.stringify({
+                ...syncedInitial,
+                content: docPhone,
+                expectedUpdatedAt: syncedInitial.updatedAt
+            })
+        });
+        expect(phonePush.status).toBe(200);
+        const phoneSaved = (await phonePush.json()) as { updatedAt: string };
+        expect(phoneSaved.updatedAt > syncedInitial.updatedAt).toBe(true);
+
+        // stale expectedUpdatedAt returns 409 conflict with serverScript
+        const stalePush = await fetch(`${baseUrl}/api/scripts`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Authorization: `Bearer ${signedIn.token}` },
+            body: JSON.stringify({
+                ...syncedInitial,
+                content: docPcStale,
+                expectedUpdatedAt: syncedInitial.updatedAt
+            })
+        });
+        expect(stalePush.status).toBe(409);
+
+        // 1. Clean local cache with skewed future clock must pull phone rewrite, not overwrite server
+        const seenRemote: string[] = [];
+        const unsub = clientMod.subscribeToScriptEvents(created.id, (ev) => {
+            if (ev.type === "script.updated" && ev.source === "remote") seenRemote.push(ev.updatedAt);
+        });
+        const cachedRaw = JSON.parse(window.localStorage.getItem("wayditor_server_cache_v1") || "{}");
+        cachedRaw.scripts[0].updatedAt = "2099-01-01T00:00:00.000Z";
+        window.localStorage.setItem("wayditor_server_cache_v1", JSON.stringify(cachedRaw));
+        clientMod.resetMemoryCache();
+
+        const reqUrl = (u: RequestInfo | URL) => (typeof u === "string" ? u : u instanceof URL ? u.toString() : u.url);
+        const fetchSpy = vi.spyOn(globalThis, "fetch");
+        await clientMod.ScriptApiClient.syncWithServer();
+        expect(fetchSpy.mock.calls.some(([u]) => reqUrl(u).includes("/api/scripts?full=0"))).toBe(true);
+        fetchSpy.mockRestore();
+        unsub();
+
+        const afterPull = await clientMod.ScriptApiClient.getScript(created.id);
+        expect(JSON.stringify(afterPull.content)).toContain("phone rewrite");
+        expect(seenRemote).toContain(phoneSaved.updatedAt);
+
+        // unchanged second sync must not re-fetch full script body
+        const idleSpy = vi.spyOn(globalThis, "fetch");
+        await clientMod.ScriptApiClient.syncWithServer();
+        expect(idleSpy.mock.calls.some(([u]) => reqUrl(u).endsWith(`/api/scripts/${created.id}`))).toBe(false);
+        idleSpy.mockRestore();
+
+        // 2. Legacy dirty cache with no baseUpdatedAt triggers conflict backup instead of silent overwrite
+        const dirtyRaw = JSON.parse(window.localStorage.getItem("wayditor_server_cache_v1") || "{}");
+        dirtyRaw.scripts[0].content = docPcStale;
+        dirtyRaw.scripts[0].updatedAt = "2099-01-01T00:00:00.000Z";
+        dirtyRaw.pendingScriptPushes = [created.id];
+        dirtyRaw.baseUpdatedAt = {};
+        window.localStorage.setItem("wayditor_server_cache_v1", JSON.stringify(dirtyRaw));
+        clientMod.resetMemoryCache();
+
+        await clientMod.ScriptApiClient.syncWithServer();
+        expect(clientMod.getSyncStatus().conflictCount).toBe(1);
+        const afterConflict = await clientMod.ScriptApiClient.getScript(created.id);
+        expect(JSON.stringify(afterConflict.content)).toContain("phone rewrite");
+        const vers = await clientMod.ScriptApiClient.listVersions(created.id);
+        expect(vers.some((v) => v.name.startsWith("Conflict backup") && JSON.stringify(v.content).includes("pc offline edit"))).toBe(
+            true
+        );
+
+        // 3. 401 session expiry must preserve queued pendingScriptPushes on disk
+        await clientMod.ScriptApiClient.updateScript(created.id, {
+            content: { type: "doc", content: [{ type: "action", content: [{ type: "text", text: "offline unsynced edit" }] }] }
+        });
+        const realFetch = globalThis.fetch;
+        globalThis.fetch = (async () => new Response(JSON.stringify({ error: "unauthorized" }), { status: 401 })) as typeof fetch;
+        try {
+            await expect(clientMod.ScriptApiClient.syncWithServer()).rejects.toThrow();
+        } finally {
+            globalThis.fetch = realFetch;
+        }
+        const preserved = JSON.parse(window.localStorage.getItem("wayditor_server_cache_v1") || "{}");
+        expect(preserved.pendingScriptPushes).toContain(created.id);
+    });
 });

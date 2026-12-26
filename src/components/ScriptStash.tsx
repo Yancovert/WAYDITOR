@@ -84,10 +84,10 @@ export function ScriptStash({ items, isOpen, onClose, isPinned, onTogglePin, onR
                     onClose();
                 }
             }}
-            className="no-print fixed inset-y-0 right-0 z-40 w-full max-w-80 md:static md:z-20 md:w-80 bg-[#12141a] border-l border-[#262933] flex flex-col h-full md:h-[calc(100vh-46px)] shrink-0 select-none"
+            className="wd-drawer-right no-print fixed inset-y-0 right-0 z-40 w-full max-w-80 md:static md:z-20 md:w-80 bg-[#111215] border-l border-[#24262d] flex flex-col h-full md:h-[calc(100vh-46px)] shrink-0 select-none"
         >
             {/* Header */}
-            <div className="flex items-center justify-between px-3 py-2.5 border-b border-[#262933] bg-[#0e1015]">
+            <div className="flex items-center justify-between px-3 py-2.5 border-b border-[#24262d] bg-[#0d0e11]">
                 <div className="flex items-center gap-2">
                     <Archive className="w-4 h-4 text-blue-400" aria-hidden="true" />
                     <h2 id={`${baseId}-title`} className="font-semibold text-xs text-slate-100 tracking-wide uppercase">

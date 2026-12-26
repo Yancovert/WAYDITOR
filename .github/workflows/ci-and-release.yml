@@ -170,6 +170,7 @@ jobs:
             sed -i 's|<application|<uses-permission android:name="android.permission.INTERNET" />\n    <application|' "$MANIFEST"
           fi
           node scripts/patch-android-insets.mjs
+          cp -r src-tauri/icons/android/* src-tauri/gen/android/app/src/main/res/
       - name: Build Android APK
         run: |
           # debug-signed so the apk sideloads cleanly until a release keystore is configured

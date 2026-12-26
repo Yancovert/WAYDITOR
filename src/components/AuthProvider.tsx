@@ -41,7 +41,7 @@ const AuthContext = createContext<AuthContextValue>({
     user: null,
     isServerMode: false,
     displayName: "Writer",
-    syncStatus: { phase: "local", pendingCount: 0, lastSyncedAt: null, message: "Local mode" },
+    syncStatus: { phase: "local", pendingCount: 0, conflictCount: 0, dataRevision: 0, lastSyncedAt: null, message: "Local mode" },
     isLoading: false,
     login: async () => {},
     setupAdmin: async () => {},
@@ -81,7 +81,27 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const unsubAuth = subscribeAuthState(setAuth);
         const unsubSync = subscribeSyncStatus(setSyncStatus);
         void refreshAuth();
+
+        const triggerSync = () => {
+            if (typeof navigator !== "undefined" && !navigator.onLine) return;
+            if (!isServerAuthenticated()) return;
+            void ScriptApiClient.syncWithServer().catch(() => {});
+        };
+        const onFocus = () => triggerSync();
+        const onVisibility = () => {
+            if (document.visibilityState === "visible") triggerSync();
+        };
+        // periodic summary-only poll keeps desktop and mobile in sync without full downloads
+        const interval = window.setInterval(() => {
+            if (document.visibilityState === "visible") triggerSync();
+        }, 15_000);
+
+        window.addEventListener("focus", onFocus);
+        document.addEventListener("visibilitychange", onVisibility);
         return () => {
+            window.clearInterval(interval);
+            window.removeEventListener("focus", onFocus);
+            document.removeEventListener("visibilitychange", onVisibility);
             unsubAuth();
             unsubSync();
         };

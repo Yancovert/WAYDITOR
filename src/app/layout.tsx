@@ -38,7 +38,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <html lang="en" className="dark" suppressHydrationWarning>
             <body
                 suppressHydrationWarning
-                className="antialiased min-h-dvh bg-[#1a1c1f] text-zinc-100 selection:bg-[#4c8aec]/30 selection:text-white"
+                className="antialiased min-h-dvh bg-[#0f1012] text-zinc-100 selection:bg-[#4c8aec]/30 selection:text-white"
             >
                 <a
                     href="#main"

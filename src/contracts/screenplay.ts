@@ -114,6 +114,7 @@ export type ScreenplayEventDto =
           type: "script.updated";
           scriptId: string;
           userId: string;
+          source?: "local" | "remote";
           updatedAt: string;
           title?: string;
           content?: Record<string, any> | any[];
@@ -127,5 +128,6 @@ export type ScreenplayEventDto =
           versionId: string;
           name: string;
           userId: string;
+          source?: "local" | "remote";
           occurredAt: string;
       };

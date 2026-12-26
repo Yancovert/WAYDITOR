@@ -76,7 +76,7 @@ export const MobileFormatRail = React.memo(function MobileFormatRail({
                     bottom: "calc(50% + var(--vv-bottom, 0px) * 0.5)",
                     transform: "translateY(50%)"
                 }}
-                className="no-print md:hidden fixed right-1 z-40 flex items-center justify-center w-6 h-12 rounded-l-lg bg-[#16171a]/90 border border-r-0 border-[#33353a] text-zinc-400 hover:text-zinc-100 shadow-lg backdrop-blur-md select-none"
+                className="wd-press no-print md:hidden fixed right-1 z-40 flex items-center justify-center w-6 h-12 rounded-l-lg bg-[#111215]/94 border border-r-0 border-[#24262d] text-zinc-400 hover:text-zinc-100 shadow-lg backdrop-blur-md select-none"
             >
                 <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
             </button>
@@ -91,7 +91,7 @@ export const MobileFormatRail = React.memo(function MobileFormatRail({
                 transform: "translateY(50%)",
                 maxHeight: "calc(100dvh - var(--vv-bottom, 0px) - 11rem)"
             }}
-            className="no-print md:hidden fixed right-1.5 z-40 flex flex-col items-center gap-0.5 p-1 rounded-xl bg-[#16171a]/92 border border-[#33353a] shadow-2xl backdrop-blur-md overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden select-none"
+            className="wd-pop no-print md:hidden fixed right-1.5 z-40 flex flex-col items-center gap-0.5 p-1 rounded-xl bg-[#111215]/95 border border-[#24262d] shadow-2xl backdrop-blur-md overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden select-none"
         >
             <button
                 type="button"

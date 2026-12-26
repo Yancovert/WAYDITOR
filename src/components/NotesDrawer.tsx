@@ -47,9 +47,9 @@ export function NotesDrawer({ scriptId, isOpen, onClose }: NotesDrawerProps) {
     return (
         <aside
             aria-label="Reference notes and beatmap"
-            className="no-print w-80 lg:w-96 shrink-0 bg-[#16171a] border-l border-[#33353a] flex flex-col min-h-0 h-full z-20"
+            className="wd-drawer-right no-print w-80 lg:w-96 shrink-0 bg-[#111215] border-l border-[#24262d] flex flex-col min-h-0 h-full z-20"
         >
-            <div className="flex items-center justify-between px-3 py-2.5 border-b border-[#33353a] shrink-0">
+            <div className="flex items-center justify-between px-3 py-2.5 border-b border-[#24262d] shrink-0">
                 <div className="flex items-center gap-2 min-w-0">
                     <FileText className="w-3.5 h-3.5 text-[#60a5fa] shrink-0" />
                     <span className="text-xs font-medium text-zinc-200 truncate">{docName}</span>

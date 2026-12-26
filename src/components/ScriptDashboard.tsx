@@ -41,6 +41,7 @@ import { parseFdx } from "@/editor/format/fdx";
 import { parseFountain } from "@/editor/format/fountain";
 import { SyncModal } from "@/components/SyncModal";
 import { BuildFooter } from "@/components/BuildFooter";
+import { WayditorMark } from "@/components/WayditorMark";
 import { Dialog, useConfirm } from "@/components/Dialog";
 import { useMenuKeyboard } from "@/hooks/useMenuKeyboard";
 import { announce } from "@/lib/a11y";
@@ -173,7 +174,7 @@ export function ScriptDashboard() {
 
     useEffect(() => {
         void refreshData();
-    }, [isServerMode, user?.id]);
+    }, [isServerMode, user?.id, syncStatus.dataRevision]);
 
     // auto close context menus on outside click
     useEffect(() => {
@@ -699,28 +700,32 @@ export function ScriptDashboard() {
                 <li
                     key={script.id}
                     {...dragProps}
-                    className={`group p-4 bg-[#212326] hover:bg-[#27292c] border rounded-lg transition-all select-none cursor-grab active:cursor-grabbing flex flex-col justify-between h-36 relative ${focusRing} ${
+                    className={`wd-card group p-4 bg-[#111215] hover:bg-[#191b21] border rounded-xl select-none cursor-grab active:cursor-grabbing flex flex-col justify-between h-36 relative ${focusRing} ${
                         isDragging
                             ? "opacity-30 border-dashed border-[#4c8aec] scale-[0.98]"
                             : isHovered
                               ? "border-[#4c8aec] ring-1 ring-[#4c8aec]"
-                              : "border-[#33353a] hover:border-[#4c8aec]/50"
+                              : "border-[#24262d] hover:border-[#3e424f]"
                     }`}
                 >
                     <div>
-                        <div className="flex items-center justify-between mb-2">
+                        <div className="flex items-center justify-between mb-2.5">
                             <div className="flex items-center gap-2 pointer-events-none" aria-hidden="true">
-                                <GripVertical className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-                                <FileText className="w-4 h-4 text-zinc-400 group-hover:text-[#60a5fa]" />
+                                <GripVertical className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                                <div className="flex flex-col gap-[3px] w-7 p-1 rounded bg-[#0a0b0d] border border-[#24262d]">
+                                    <span className="h-[1.5px] w-full bg-zinc-400/70" />
+                                    <span className="h-[1.5px] w-3/4 bg-zinc-600/70" />
+                                    <span className="h-[1.5px] w-1/2 self-center bg-zinc-500/70" />
+                                </div>
                             </div>
                             <div className="relative z-10">{renderScriptMenu(script, list, index)}</div>
                         </div>
-                        <h3 className="text-sm font-medium text-zinc-200 group-hover:text-white line-clamp-2">
+                        <h3 className="text-sm font-semibold text-zinc-100 group-hover:text-white tracking-tight line-clamp-2 leading-snug">
                             {renderScriptLink(script, "")}
                         </h3>
                     </div>
 
-                    <div className="text-xs text-zinc-400 pt-2 border-t border-[#33353a] flex items-center justify-between gap-2 pointer-events-none">
+                    <div className="text-[11px] font-mono text-zinc-500 pt-2 border-t border-[#202229] flex items-center justify-between gap-2 pointer-events-none">
                         <span>
                             <span className="sr-only">Edited </span>
                             {formatTimestamp(script.lastModified)}
@@ -773,10 +778,10 @@ export function ScriptDashboard() {
                 if (e.dataTransfer.types.includes("Files")) e.preventDefault();
             }}
             onDrop={(e) => void handleDashboardFileDrop(e)}
-            className="script-dashboard flex flex-col h-dvh bg-[#1a1c1f] text-zinc-200 select-none overflow-hidden font-sans text-sm"
+            className="script-dashboard flex flex-col h-dvh bg-[#0f1012] text-zinc-200 select-none overflow-hidden font-sans text-sm"
         >
             {/* Top Application Header */}
-            <header className="min-h-[48px] pt-[env(safe-area-inset-top)] px-2.5 sm:px-4 bg-[#16171a] border-b border-[#33353a] flex items-center justify-between gap-2 text-sm text-zinc-300 shrink-0 z-30">
+            <header className="min-h-[48px] pt-[env(safe-area-inset-top)] px-2.5 sm:px-4 bg-[#111215] border-b border-[#24262d] flex items-center justify-between gap-2 text-sm text-zinc-300 shrink-0 z-30">
                 <div className="flex items-center gap-2 sm:gap-3 min-w-0">
                     <button
                         type="button"
@@ -784,17 +789,17 @@ export function ScriptDashboard() {
                         aria-label="Sidebar"
                         aria-expanded={isSidebarOpen}
                         aria-controls="dashboard-sidebar"
-                        className={`p-1.5 rounded-lg transition-colors shrink-0 ${
-                            isSidebarOpen ? "text-white bg-[#27292c]" : "hover:text-white hover:bg-[#27292c]"
+                        className={`wd-press p-1.5 rounded-lg shrink-0 cursor-pointer ${
+                            isSidebarOpen ? "text-white bg-[#1e2027]" : "text-zinc-400 hover:text-white hover:bg-[#1e2027]"
                         }`}
                         title={isSidebarOpen ? "Hide sidebar" : "Show sidebar"}
                     >
                         <PanelLeft className="w-4 h-4" />
                     </button>
 
-                    <div className="flex items-center gap-1.5 shrink-0">
-                        <span className="w-2 h-2 rounded-full bg-[#2f6fd6]" />
-                        <span className="font-semibold text-zinc-100 tracking-wide text-xs sm:text-sm whitespace-nowrap">
+                    <div className="flex items-center gap-2 shrink-0">
+                        <WayditorMark size={20} className="rounded-[3px] border border-[#2a2d36] shrink-0" />
+                        <span className="font-semibold text-zinc-100 tracking-[0.14em] text-xs sm:text-[13px] whitespace-nowrap">
                             WAYDITOR
                         </span>
                     </div>
@@ -803,13 +808,13 @@ export function ScriptDashboard() {
                         type="button"
                         onClick={() => setIsSyncOpen(true)}
                         title={isServerMode ? `Server: ${auth.serverUrl}` : "Switch between Local Mode and Server Mode"}
-                        className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-[#25262a] hover:bg-[#2f3237] border border-[#33353a] text-[10px] font-mono uppercase tracking-wider text-zinc-300 transition-colors whitespace-nowrap shrink-0"
+                        className="wd-press inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-[#181a1f] hover:bg-[#22252d] border border-[#262932] text-[10px] font-mono uppercase tracking-wider text-zinc-300 whitespace-nowrap shrink-0 cursor-pointer"
                     >
                         {isServerMode ? (
                             <>
                                 <span
                                     className={`w-1.5 h-1.5 rounded-full ${
-                                        syncStatus.phase === "error"
+                                        syncStatus.phase === "error" || syncStatus.conflictCount > 0
                                             ? "bg-amber-400"
                                             : syncStatus.phase === "syncing"
                                               ? "bg-blue-400 animate-pulse"
@@ -853,7 +858,7 @@ export function ScriptDashboard() {
                             setTargetShelfIdForCreate("");
                             setIsCreateOpen(true);
                         }}
-                        className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors shadow-xs bg-[#2f6fd6] hover:bg-[#2a68d0] text-white whitespace-nowrap shrink-0"
+                        className="wd-press inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-semibold shadow-xs bg-[#2f6fd6] hover:bg-[#3b7be0] text-white whitespace-nowrap shrink-0 cursor-pointer"
                         title="Create Screenplay"
                     >
                         <Plus className="w-3.5 h-3.5 shrink-0" />
@@ -877,7 +882,7 @@ export function ScriptDashboard() {
                     <aside
                         id="dashboard-sidebar"
                         aria-label="Library"
-                        className="fixed inset-y-0 left-0 z-40 w-[min(17rem,84vw)] md:static md:w-60 bg-[#16171a] border-r border-[#33353a] flex flex-col justify-between shrink-0 p-3 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] overflow-y-auto shadow-2xl md:shadow-none"
+                        className="wd-drawer-left fixed inset-y-0 left-0 z-40 w-[min(17rem,84vw)] md:static md:w-60 bg-[#111215] border-r border-[#24262d] flex flex-col justify-between shrink-0 p-3 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] overflow-y-auto shadow-2xl md:shadow-none"
                     >
                         <div className="space-y-3">
                             {/* Account / Local Profile Switcher */}
@@ -1240,20 +1245,20 @@ export function ScriptDashboard() {
                                 <button
                                     type="button"
                                     onClick={() => setIsCreateShelfOpen(true)}
-                                    className="px-3 py-1.5 bg-[#212326] hover:bg-[#27292c] border border-[#33353a] text-zinc-200 rounded-lg text-xs font-medium transition-colors flex items-center gap-1.5 whitespace-nowrap"
+                                    className="wd-press px-3 py-1.5 bg-[#15161a] hover:bg-[#1e2027] border border-[#24262d] text-zinc-200 rounded-lg text-xs font-medium flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                                 >
-                                    <FolderPlus className="w-3.5 h-3.5 text-[#60a5fa]" />
+                                    <FolderPlus className="w-3.5 h-3.5 text-zinc-300" />
                                     <span>New Shelf</span>
                                 </button>
 
-                                <div className="flex items-center gap-1 text-zinc-400 bg-[#212326] p-0.5 rounded-lg border border-[#33353a]">
+                                <div className="flex items-center gap-0.5 text-zinc-400 bg-[#15161a] p-0.5 rounded-lg border border-[#24262d]">
                                     <button
                                         type="button"
                                         aria-label="List view"
                                         aria-pressed={!isGridView}
                                         onClick={() => setIsGridView(false)}
-                                        className={`p-1.5 rounded-md transition-colors ${
-                                            !isGridView ? "text-white bg-[#27292c]" : "hover:text-zinc-200"
+                                        className={`wd-press p-1.5 rounded-md cursor-pointer ${
+                                            !isGridView ? "text-[#09090b] bg-[#f4f4f5]" : "hover:text-zinc-100"
                                         }`}
                                         title="List View"
                                     >
@@ -1264,8 +1269,8 @@ export function ScriptDashboard() {
                                         aria-label="Grid view"
                                         aria-pressed={isGridView}
                                         onClick={() => setIsGridView(true)}
-                                        className={`p-1.5 rounded-md transition-colors ${
-                                            isGridView ? "text-white bg-[#27292c]" : "hover:text-zinc-200"
+                                        className={`wd-press p-1.5 rounded-md cursor-pointer ${
+                                            isGridView ? "text-[#09090b] bg-[#f4f4f5]" : "hover:text-zinc-100"
                                         }`}
                                         title="Grid View"
                                     >
@@ -1278,7 +1283,7 @@ export function ScriptDashboard() {
                         {/* Search */}
                         <div
                             role="search"
-                            className="w-full flex items-center gap-3.5 px-4.5 py-2.5 bg-[#212326] border border-[#33353a] rounded-full focus-within:border-[#4c8aec] focus-within:ring-2 focus-within:ring-[#4c8aec] transition-all"
+                            className="w-full flex items-center gap-3 px-4 py-2 bg-[#15161a] border border-[#24262d] rounded-lg focus-within:border-[#4c8aec] focus-within:ring-1 focus-within:ring-[#4c8aec]/50 transition-all"
                         >
                             <Search className="w-4 h-4 text-zinc-400 shrink-0" />
                             <input
@@ -1349,27 +1354,32 @@ export function ScriptDashboard() {
                                                         draggable
                                                         onDragStart={(e) => handleDragStart(e, script.id)}
                                                         onDragEnd={handleDragEnd}
-                                                        className={`group p-4 bg-[#212326] hover:bg-[#27292c] border rounded-xl transition-all select-none cursor-grab active:cursor-grabbing flex flex-col justify-between h-36 relative shadow-xs has-[a:focus-visible]:ring-2 has-[a:focus-visible]:ring-[#4c8aec] ${
+                                                        className={`wd-card group p-4 bg-[#15161a] hover:bg-[#191b21] border rounded-xl select-none cursor-grab active:cursor-grabbing flex flex-col justify-between h-40 relative has-[a:focus-visible]:ring-2 has-[a:focus-visible]:ring-[#4c8aec] ${
                                                             isDragging
                                                                 ? "opacity-30 border-dashed border-[#4c8aec] scale-[0.98]"
-                                                                : "border-[#33353a] hover:border-[#4c8aec]/50"
+                                                                : "border-[#24262d] hover:border-[#3e424f]"
                                                         }`}
                                                     >
-                                                        <div>
-                                                            <div className="flex items-center justify-between mb-2 pointer-events-none">
-                                                                <FileText className="w-4 h-4 text-[#60a5fa]" aria-hidden="true" />
+                                                        <div className="space-y-2.5">
+                                                            <div className="flex items-start justify-between gap-2 pointer-events-none">
+                                                                <div className="flex flex-col gap-1 w-9 p-1.5 rounded-md bg-[#0f1012] border border-[#24262d]" aria-hidden="true">
+                                                                    <span className="h-[2px] w-full bg-zinc-400/70" />
+                                                                    <span className="h-[2px] w-4/5 bg-zinc-600/70" />
+                                                                    <span className="h-[2px] w-3/5 self-center bg-zinc-500/70" />
+                                                                    <span className="h-[2px] w-4/5 bg-zinc-600/50" />
+                                                                </div>
                                                                 {script.shelfId && shelfMap.has(script.shelfId) && (
-                                                                    <span className="text-[10px] text-zinc-400 bg-[#27292c] px-2 py-0.5 rounded-full border border-[#33353a] truncate max-w-[100px]">
+                                                                    <span className="text-[10px] font-mono text-zinc-400 bg-[#1e2027] px-2 py-0.5 rounded border border-[#2a2d36] truncate max-w-[110px]">
                                                                         <span className="sr-only">Shelf: </span>
                                                                         {shelfMap.get(script.shelfId)}
                                                                     </span>
                                                                 )}
                                                             </div>
-                                                            <h3 className="text-sm font-medium text-zinc-100 group-hover:text-white line-clamp-2">
+                                                            <h3 className="text-sm font-semibold text-zinc-100 group-hover:text-white tracking-tight line-clamp-2 leading-snug">
                                                                 {renderScriptLink(script, "")}
                                                             </h3>
                                                         </div>
-                                                        <div className="text-xs text-zinc-400 pt-2 border-t border-[#33353a] flex items-center justify-between pointer-events-none">
+                                                        <div className="text-[11px] font-mono text-zinc-500 pt-2.5 border-t border-[#22242b] flex items-center justify-between pointer-events-none">
                                                             <span>
                                                                 <span className="sr-only">Edited </span>
                                                                 {formatTimestamp(script.lastModified)}
@@ -1398,21 +1408,21 @@ export function ScriptDashboard() {
                                                     }
                                                 }}
                                                 onDrop={(e) => handleDropOnShelfContainer(e, shelf.id)}
-                                                className={`bg-[#212326] border rounded-xl p-4.5 space-y-3 transition-all ${
+                                                className={`bg-[#15161a] border rounded-xl p-4.5 space-y-3 transition-all ${
                                                     isShelfOver
                                                         ? "border-[#4c8aec] ring-2 ring-[#4c8aec]/40 bg-[#4c8aec]/5"
-                                                        : "border-[#33353a] hover:border-[#4c8aec]/50"
+                                                        : "border-[#24262d] hover:border-[#343844]"
                                                 }`}
                                             >
                                                 {/* Shelf Header */}
-                                                <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-[#33353a]">
+                                                <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-[#22242b]">
                                                     <div className="flex items-center gap-3 min-w-0">
-                                                        <Bookmark className="w-4 h-4 text-[#60a5fa] shrink-0" aria-hidden="true" />
-                                                        <h2 className="text-sm font-bold uppercase tracking-wider text-zinc-100 truncate">
+                                                        <Bookmark className="w-3.5 h-3.5 text-zinc-400 shrink-0" aria-hidden="true" />
+                                                        <h2 className="text-xs font-semibold uppercase tracking-[0.14em] text-zinc-200 truncate">
                                                             {shelf.name}
                                                         </h2>
                                                         {shelfScripts.length > 0 && (
-                                                            <span className="text-xs font-mono text-zinc-400 px-2.5 py-0.5 rounded-full bg-[#27292c] border border-[#33353a]">
+                                                            <span className="text-[11px] font-mono text-zinc-400 px-2 py-0.5 rounded bg-[#1e2027] border border-[#2a2d36]">
                                                                 {shelfScripts.length}
                                                                 <span className="sr-only"> screenplays</span>
                                                             </span>
@@ -1513,20 +1523,20 @@ export function ScriptDashboard() {
                                                     }
                                                 }}
                                                 onDrop={(e) => handleDropOnShelfContainer(e, null)}
-                                                className={`bg-[#212326] border rounded-xl p-4.5 space-y-3 shadow-xs transition-all ${
+                                                className={`bg-[#15161a] border rounded-xl p-4.5 space-y-3 transition-all ${
                                                     dragOverShelfId === "unfiled"
                                                         ? "border-[#4c8aec] ring-2 ring-[#4c8aec]/40 bg-[#4c8aec]/5"
-                                                        : "border-[#33353a] hover:border-[#4c8aec]/50"
+                                                        : "border-[#24262d] hover:border-[#343844]"
                                                 }`}
                                             >
-                                                <div className="flex items-center justify-between pb-2.5 border-b border-[#33353a]">
+                                                <div className="flex items-center justify-between pb-2.5 border-b border-[#22242b]">
                                                     <div className="flex items-center gap-3">
                                                         <FileText className="w-4 h-4 text-zinc-400" aria-hidden="true" />
-                                                        <h2 className="text-sm font-bold uppercase tracking-wider text-zinc-200">
+                                                        <h2 className="text-xs font-semibold uppercase tracking-[0.14em] text-zinc-300">
                                                             Unfiled
                                                         </h2>
                                                         {unfiledScripts.length > 0 && (
-                                                            <span className="text-xs font-mono text-zinc-400 px-2.5 py-0.5 rounded-full bg-[#27292c] border border-[#33353a]">
+                                                            <span className="text-[11px] font-mono text-zinc-400 px-2 py-0.5 rounded bg-[#1e2027] border border-[#2a2d36]">
                                                                 {unfiledScripts.length}
                                                                 <span className="sr-only"> screenplays</span>
                                                             </span>
@@ -1615,7 +1625,7 @@ export function ScriptDashboard() {
                 onClose={() => setIsCreateOpen(false)}
                 labelledBy="dashboard-create-script-title"
                 overlayClassName="bg-black/70 backdrop-blur-xs"
-                className="sm:w-[420px] bg-[#212326] border border-[#33353a] rounded-2xl shadow-2xl p-6 space-y-5 animate-in fade-in"
+                className="sm:w-[420px] bg-[#15161a] border border-[#2a2d36] rounded-xl shadow-2xl p-6 space-y-5"
             >
                 <div className="flex items-center justify-between">
                     <h2 id="dashboard-create-script-title" className="text-sm font-bold uppercase tracking-wider text-zinc-200">
@@ -1729,7 +1739,7 @@ export function ScriptDashboard() {
                 onClose={() => setIsCreateShelfOpen(false)}
                 labelledBy="dashboard-create-shelf-title"
                 overlayClassName="bg-black/70 backdrop-blur-xs"
-                className="sm:w-96 bg-[#212326] border border-[#33353a] rounded-2xl shadow-2xl p-6 space-y-5 animate-in fade-in"
+                className="sm:w-96 bg-[#15161a] border border-[#2a2d36] rounded-xl shadow-2xl p-6 space-y-5"
             >
                 <div className="flex items-center justify-between">
                     <h2 id="dashboard-create-shelf-title" className="text-sm font-bold uppercase tracking-wider text-zinc-200">
@@ -1785,7 +1795,7 @@ export function ScriptDashboard() {
                 onClose={() => setRenamingShelf(null)}
                 labelledBy="dashboard-rename-shelf-title"
                 overlayClassName="bg-black/70 backdrop-blur-xs"
-                className="sm:w-96 bg-[#212326] border border-[#33353a] rounded-2xl shadow-2xl p-6 space-y-5 animate-in fade-in"
+                className="sm:w-96 bg-[#15161a] border border-[#2a2d36] rounded-xl shadow-2xl p-6 space-y-5"
             >
                 <div className="flex items-center justify-between">
                     <h2 id="dashboard-rename-shelf-title" className="text-sm font-bold uppercase tracking-wider text-zinc-200">
@@ -1842,7 +1852,7 @@ export function ScriptDashboard() {
                     onClose={() => setMovingScript(null)}
                     labelledBy="dashboard-move-script-title"
                     overlayClassName="bg-black/70 backdrop-blur-xs"
-                    className="sm:w-[420px] bg-[#212326] border border-[#33353a] rounded-2xl shadow-2xl p-6 space-y-5 animate-in fade-in"
+                    className="sm:w-[420px] bg-[#15161a] border border-[#2a2d36] rounded-xl shadow-2xl p-6 space-y-5"
                 >
                     <div className="flex items-center justify-between">
                         <div>
@@ -1918,7 +1928,7 @@ export function ScriptDashboard() {
                 onClose={() => setRenamingScript(null)}
                 labelledBy="dashboard-rename-script-title"
                 overlayClassName="bg-black/70 backdrop-blur-xs"
-                className="sm:w-[420px] bg-[#212326] border border-[#33353a] rounded-2xl shadow-2xl p-6 space-y-5 animate-in fade-in"
+                className="sm:w-[420px] bg-[#15161a] border border-[#2a2d36] rounded-xl shadow-2xl p-6 space-y-5"
             >
                 <div className="flex items-center justify-between">
                     <h2 id="dashboard-rename-script-title" className="text-sm font-bold uppercase tracking-wider text-zinc-200">

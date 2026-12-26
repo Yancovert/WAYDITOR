@@ -29,6 +29,8 @@ import {
 export interface SyncStatusSnapshot {
     phase: "local" | "idle" | "syncing" | "error" | "expired";
     pendingCount: number;
+    conflictCount: number;
+    dataRevision: number;
     lastSyncedAt: string | null;
     message: string;
 }
@@ -41,6 +43,7 @@ interface LocalStore {
 
 interface ServerCache extends LocalStore {
     cacheKey: string;
+    baseUpdatedAt: Record<string, string>;
     pendingScriptPushes: string[];
     pendingScriptDeletes: string[];
     pendingVersionPushes: Record<string, string[]>;
@@ -70,6 +73,7 @@ function emptyServerCache(cacheKey = ""): ServerCache {
         scripts: [],
         versions: {},
         shelves: [],
+        baseUpdatedAt: {},
         pendingScriptPushes: [],
         pendingScriptDeletes: [],
         pendingVersionPushes: {},
@@ -77,6 +81,48 @@ function emptyServerCache(cacheKey = ""): ServerCache {
         pendingShelfDeletes: [],
         lastSyncedAt: null
     };
+}
+
+function seedBaseUpdatedAt(
+    scripts: ScreenplayDto[],
+    pendingScriptPushes: string[],
+    rawBase: unknown
+): Record<string, string> {
+    const out: Record<string, string> = {};
+    if (rawBase && typeof rawBase === "object") {
+        for (const [k, v] of Object.entries(rawBase as Record<string, unknown>)) {
+            if (typeof v === "string" && v) out[k] = v;
+        }
+    }
+    const dirty = new Set(pendingScriptPushes);
+    // seed clean legacy entries from their last synced updatedAt; leave dirty ones unset so first sync checks conflicts
+    for (const s of scripts) {
+        if (!out[s.id] && !dirty.has(s.id) && s.updatedAt) {
+            out[s.id] = s.updatedAt;
+        }
+    }
+    return out;
+}
+
+function hasPendingServerChanges(cache: ServerCache): boolean {
+    return (
+        cache.pendingScriptPushes.length > 0 ||
+        cache.pendingScriptDeletes.length > 0 ||
+        Object.values(cache.pendingVersionPushes).some((list) => list.length > 0) ||
+        cache.dirtyShelfIds.length > 0 ||
+        cache.pendingShelfDeletes.length > 0
+    );
+}
+
+function scriptPayloadEquals(a: ScreenplayDto, b: ScreenplayDto): boolean {
+    return (
+        a.title === b.title &&
+        JSON.stringify(a.content) === JSON.stringify(b.content) &&
+        JSON.stringify(a.titlePage ?? null) === JSON.stringify(b.titlePage ?? null) &&
+        JSON.stringify(a.beatBoard ?? null) === JSON.stringify(b.beatBoard ?? null) &&
+        (a.shelfId ?? null) === (b.shelfId ?? null) &&
+        (a.category ?? null) === (b.category ?? null)
+    );
 }
 
 function makeId(): string {
@@ -139,9 +185,13 @@ const syncStatusListeners = new Set<(status: SyncStatusSnapshot) => void>();
 let currentSyncStatus: SyncStatusSnapshot = {
     phase: "local",
     pendingCount: 0,
+    conflictCount: 0,
+    dataRevision: 0,
     lastSyncedAt: null,
     message: "Local mode"
 };
+let syncDataRevision = 0;
+let lastConflictCount = 0;
 let backgroundFlushTimer: ReturnType<typeof setTimeout> | null = null;
 let syncInFlight: Promise<number> | null = null;
 let needsFollowupSync = false;
@@ -177,7 +227,9 @@ function computeStatusSnapshot(auth: WayditorAuthState, cache: ServerCache, over
     if (!isServerAuthenticated(auth)) {
         return {
             phase: "local",
-            pendingCount: 0,
+            pendingCount: hasPendingServerChanges(cache) ? cache.pendingScriptPushes.length : 0,
+            conflictCount: 0,
+            dataRevision: syncDataRevision,
             lastSyncedAt: null,
             message: "Local only",
             ...overrides
@@ -191,6 +243,8 @@ function computeStatusSnapshot(auth: WayditorAuthState, cache: ServerCache, over
     return {
         phase: "idle",
         pendingCount,
+        conflictCount: lastConflictCount,
+        dataRevision: syncDataRevision,
         lastSyncedAt: cache.lastSyncedAt,
         message: pendingCount > 0 ? `${pendingCount} pending change(s)` : "Synced",
         ...overrides
@@ -249,13 +303,16 @@ function parseCombinedFromLegacyBlob(parsed: any, auth: WayditorAuthState): Comb
         const expectedKey = serverCacheKey(auth);
         const rawCache = parsed.serverCache || {};
         const cacheMatches = !expectedKey || !rawCache.cacheKey || rawCache.cacheKey === expectedKey;
+        const parsedScripts = cacheMatches && Array.isArray(rawCache.scripts) ? rawCache.scripts.map((s: any) => normalizeScript(s, "server")) : [];
+        const parsedPushes = cacheMatches && Array.isArray(rawCache.pendingScriptPushes) ? rawCache.pendingScriptPushes : [];
         const serverCache: ServerCache = cacheMatches
             ? {
                   cacheKey: expectedKey || String(rawCache.cacheKey || ""),
-                  scripts: Array.isArray(rawCache.scripts) ? rawCache.scripts.map((s: any) => normalizeScript(s, "server")) : [],
+                  scripts: parsedScripts,
                   versions: rawCache.versions && typeof rawCache.versions === "object" ? rawCache.versions : {},
                   shelves: Array.isArray(rawCache.shelves) ? rawCache.shelves : [],
-                  pendingScriptPushes: Array.isArray(rawCache.pendingScriptPushes) ? rawCache.pendingScriptPushes : [],
+                  baseUpdatedAt: seedBaseUpdatedAt(parsedScripts, parsedPushes, rawCache.baseUpdatedAt),
+                  pendingScriptPushes: parsedPushes,
                   pendingScriptDeletes: Array.isArray(rawCache.pendingScriptDeletes) ? rawCache.pendingScriptDeletes : [],
                   pendingVersionPushes:
                       rawCache.pendingVersionPushes && typeof rawCache.pendingVersionPushes === "object"
@@ -331,15 +388,17 @@ async function readStorage(): Promise<CombinedStorage> {
                   : [];
 
             const cacheValid = !expectedKey || !cacheParsed.cacheKey || cacheParsed.cacheKey === expectedKey;
+            const parsedCacheScripts =
+                cacheValid && Array.isArray(cacheParsed.scripts) ? cacheParsed.scripts.map((s) => normalizeScript(s, "server")) : [];
+            const parsedCachePushes = cacheValid && Array.isArray(cacheParsed.pendingScriptPushes) ? cacheParsed.pendingScriptPushes : [];
             const serverCache: ServerCache = cacheValid
                 ? {
                       cacheKey: expectedKey || String(cacheParsed.cacheKey || ""),
-                      scripts: Array.isArray(cacheParsed.scripts)
-                          ? cacheParsed.scripts.map((s) => normalizeScript(s, "server"))
-                          : [],
+                      scripts: parsedCacheScripts,
                       versions: cacheParsed.versions && typeof cacheParsed.versions === "object" ? cacheParsed.versions : {},
                       shelves: Array.isArray(cacheParsed.shelves) ? cacheParsed.shelves : [],
-                      pendingScriptPushes: Array.isArray(cacheParsed.pendingScriptPushes) ? cacheParsed.pendingScriptPushes : [],
+                      baseUpdatedAt: seedBaseUpdatedAt(parsedCacheScripts, parsedCachePushes, cacheParsed.baseUpdatedAt),
+                      pendingScriptPushes: parsedCachePushes,
                       pendingScriptDeletes: Array.isArray(cacheParsed.pendingScriptDeletes) ? cacheParsed.pendingScriptDeletes : [],
                       pendingVersionPushes:
                           cacheParsed.pendingVersionPushes && typeof cacheParsed.pendingVersionPushes === "object"
@@ -428,7 +487,15 @@ function toSummary(s: ScreenplayDto): ScreenplaySummaryDto {
 function markSessionExpired(message = "Session expired - sign in again"): void {
     const cur = loadAuthState();
     saveAuthState({ ...cur, mode: "local", token: "", user: null });
-    setSyncStatus({ phase: "expired", pendingCount: 0, lastSyncedAt: null, message });
+    const pendingCount = memorySnapshot ? memorySnapshot.serverCache.pendingScriptPushes.length : 0;
+    setSyncStatus({
+        phase: "expired",
+        pendingCount,
+        conflictCount: lastConflictCount,
+        dataRevision: syncDataRevision,
+        lastSyncedAt: null,
+        message: pendingCount > 0 ? `${message} (${pendingCount} unsynced kept locally)` : message
+    });
 }
 
 async function authedFetch(auth: WayditorAuthState, path: string, init: RequestInit = {}): Promise<Response> {
@@ -459,36 +526,49 @@ function scheduleBackgroundSync(delayMs = 1500): void {
     if (!isServerAuthenticated(auth)) return;
     if (syncInFlight) {
         needsFollowupSync = true;
+        if (delayMs > 0) return;
     }
     if (backgroundFlushTimer) clearTimeout(backgroundFlushTimer);
+    if (delayMs <= 0) {
+        backgroundFlushTimer = null;
+        void ScriptApiClient.syncWithServer().catch(() => {});
+        return;
+    }
     backgroundFlushTimer = setTimeout(() => {
         backgroundFlushTimer = null;
         void ScriptApiClient.syncWithServer().catch(() => {});
     }, delayMs);
 }
 
-// clear in-memory server cache cleanly on sign-out or account switch
+// preserve pending offline edits on 401/sign-out so re-authenticating never drops queued work
 subscribeAuthState((auth) => {
     if (memorySnapshot) {
         const expectedKey = serverCacheKey(auth);
         if (!expectedKey) {
-            memorySnapshot.serverCache = emptyServerCache("");
-            if (typeof window !== "undefined" && !hasTauri()) {
-                try {
-                    window.localStorage.removeItem(SERVER_CACHE_KEY);
-                } catch {}
+            if (!hasPendingServerChanges(memorySnapshot.serverCache)) {
+                memorySnapshot.serverCache = emptyServerCache("");
+                if (typeof window !== "undefined" && !hasTauri()) {
+                    try {
+                        window.localStorage.removeItem(SERVER_CACHE_KEY);
+                    } catch {}
+                }
             }
             setSyncStatus(computeStatusSnapshot(auth, memorySnapshot.serverCache));
-        } else if (memorySnapshot.serverCache.cacheKey !== expectedKey) {
+        } else if (memorySnapshot.serverCache.cacheKey && memorySnapshot.serverCache.cacheKey !== expectedKey) {
             memorySnapshot.serverCache = emptyServerCache(expectedKey);
             setSyncStatus(computeStatusSnapshot(auth, memorySnapshot.serverCache));
         } else {
+            if (!memorySnapshot.serverCache.cacheKey) {
+                memorySnapshot.serverCache.cacheKey = expectedKey;
+            }
             setSyncStatus(computeStatusSnapshot(auth, memorySnapshot.serverCache));
         }
     } else {
         setSyncStatus({
             phase: isServerAuthenticated(auth) ? "idle" : "local",
             pendingCount: 0,
+            conflictCount: lastConflictCount,
+            dataRevision: syncDataRevision,
             lastSyncedAt: null,
             message: isServerAuthenticated(auth) ? "Connected" : "Local only"
         });
@@ -543,6 +623,7 @@ export const ScriptApiClient = {
             if (res.ok) {
                 const remote = normalizeScript(await res.json(), "server");
                 snap.serverCache.scripts.push(remote);
+                snap.serverCache.baseUpdatedAt[remote.id] = remote.updatedAt;
                 await writeStorage(snap);
                 return structuredClone(remote);
             }
@@ -589,7 +670,7 @@ export const ScriptApiClient = {
         return structuredClone(created);
     },
 
-    async updateScript(id: string, input: UpdateScreenplayDto): Promise<ScreenplayDto> {
+    async updateScript(id: string, input: UpdateScreenplayDto, options?: { immediate?: boolean }): Promise<ScreenplayDto> {
         const auth = loadAuthState();
         const snap = await readStorage();
         const now = new Date().toISOString();
@@ -621,6 +702,9 @@ export const ScriptApiClient = {
         };
 
         if (isCurrentlyServer && finalScope === "server") {
+            if (!snap.serverCache.baseUpdatedAt[id] && !snap.serverCache.pendingScriptPushes.includes(id) && prev.updatedAt) {
+                snap.serverCache.baseUpdatedAt[id] = prev.updatedAt;
+            }
             snap.serverCache.scripts[serverIdx] = updated;
             snap.serverCache.pendingScriptPushes = addUnique(snap.serverCache.pendingScriptPushes, id);
         } else if (!isCurrentlyServer && finalScope === "local") {
@@ -644,6 +728,7 @@ export const ScriptApiClient = {
             snap.serverCache.scripts.splice(serverIdx, 1);
             const movedVersions = snap.serverCache.versions[id] ?? [];
             Reflect.deleteProperty(snap.serverCache.versions, id);
+            Reflect.deleteProperty(snap.serverCache.baseUpdatedAt, id);
             snap.personal.scripts.push({ ...updated, ownerId: "local" });
             snap.personal.versions[id] = [...(snap.personal.versions[id] ?? []), ...movedVersions];
             snap.serverCache.pendingScriptPushes = snap.serverCache.pendingScriptPushes.filter((pid) => pid !== id);
@@ -653,13 +738,14 @@ export const ScriptApiClient = {
 
         await writeStorage(snap);
         if (finalScope === "server" || (isCurrentlyServer && finalScope === "local")) {
-            scheduleBackgroundSync();
+            scheduleBackgroundSync(options?.immediate ? 0 : 1500);
         }
         emitEvent(
             {
                 type: "script.updated",
                 scriptId: id,
                 userId: updated.ownerId,
+                source: "local",
                 updatedAt: now,
                 title: updated.title,
                 wordCount: updated.wordCount,
@@ -675,6 +761,8 @@ export const ScriptApiClient = {
         const wasServer = snap.serverCache.scripts.some((s) => s.id === id);
         snap.serverCache.scripts = snap.serverCache.scripts.filter((s) => s.id !== id);
         Reflect.deleteProperty(snap.serverCache.versions, id);
+        Reflect.deleteProperty(snap.serverCache.baseUpdatedAt, id);
+        Reflect.deleteProperty(snap.serverCache.pendingVersionPushes, id);
         snap.serverCache.pendingScriptPushes = snap.serverCache.pendingScriptPushes.filter((pid) => pid !== id);
         if (wasServer) {
             snap.serverCache.pendingScriptDeletes = addUnique(snap.serverCache.pendingScriptDeletes, id);
@@ -796,16 +884,122 @@ export const ScriptApiClient = {
         return syncInFlight;
     },
 
+    async _flushVersionQueue(auth: WayditorAuthState, cache: ServerCache, scriptId: string): Promise<void> {
+        const queuedVerIds = cache.pendingVersionPushes[scriptId] ?? [];
+        if (queuedVerIds.length === 0) return;
+        const queuedSet = new Set(queuedVerIds);
+        const sentVerIds = new Set<string>();
+        const remainingVerIds = new Set<string>(queuedVerIds);
+        for (const v of cache.versions[scriptId] ?? []) {
+            if (!queuedSet.has(v.id)) continue;
+            const vRes = await authedFetch(auth, `/api/scripts/${encodeURIComponent(scriptId)}/versions`, {
+                method: "POST",
+                body: JSON.stringify(v)
+            }).catch(() => null);
+            if (vRes?.ok) {
+                sentVerIds.add(v.id);
+                remainingVerIds.delete(v.id);
+            }
+        }
+        const liveQueued = cache.pendingVersionPushes[scriptId] ?? [];
+        const nextQueued = liveQueued.filter((vid) => remainingVerIds.has(vid) || !sentVerIds.has(vid));
+        if (nextQueued.length > 0) {
+            cache.pendingVersionPushes[scriptId] = nextQueued;
+        } else {
+            Reflect.deleteProperty(cache.pendingVersionPushes, scriptId);
+        }
+    },
+
+    async _fetchRemoteScript(auth: WayditorAuthState, id: string): Promise<ScreenplayDto | null> {
+        const res = await authedFetch(auth, `/api/scripts/${encodeURIComponent(id)}`);
+        if (res.status === 404) return null;
+        if (!res.ok) {
+            throw new Error(`Fetch failed for script ${id} (HTTP ${res.status}).`);
+        }
+        return normalizeScript(await res.json(), "server");
+    },
+
+    async _preserveConflict(
+        auth: WayditorAuthState,
+        cache: ServerCache,
+        local: ScreenplayDto,
+        remote: ScreenplayDto,
+        editedDuringSync: boolean
+    ): Promise<void> {
+        const owner = currentWriterSummary(auth);
+        const now = new Date().toISOString();
+        const backupLabel = `Conflict backup (local ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })})`;
+        const backupVersion: ScreenplayVersionDto = {
+            id: makeId(),
+            screenplayId: local.id,
+            userId: owner.id,
+            user: owner,
+            name: backupLabel,
+            content: structuredClone(local.content),
+            wordCount: local.wordCount,
+            sceneCount: local.sceneCount,
+            createdAt: now
+        };
+        const existingVers = cache.versions[local.id] ?? [];
+        existingVers.unshift(backupVersion);
+        cache.versions[local.id] = existingVers;
+        cache.pendingVersionPushes[local.id] = addUnique(cache.pendingVersionPushes[local.id] ?? [], backupVersion.id);
+        await this._flushVersionQueue(auth, cache, local.id);
+
+        cache.baseUpdatedAt[remote.id] = remote.updatedAt;
+        if (!editedDuringSync) {
+            const liveIdx = cache.scripts.findIndex((s) => s.id === local.id);
+            if (liveIdx !== -1) cache.scripts[liveIdx] = remote;
+            if (Array.isArray(remote.beatBoard)) {
+                writeLocalBeatBoard(remote.id, remote.beatBoard);
+            }
+            emitEvent(
+                {
+                    type: "script.updated",
+                    scriptId: remote.id,
+                    userId: remote.ownerId,
+                    source: "remote",
+                    updatedAt: remote.updatedAt,
+                    title: remote.title,
+                    content: remote.content,
+                    titlePage: remote.titlePage,
+                    wordCount: remote.wordCount,
+                    sceneCount: remote.sceneCount
+                },
+                "server"
+            );
+        }
+        emitEvent(
+            {
+                type: "script.version_created",
+                scriptId: local.id,
+                versionId: backupVersion.id,
+                name: backupVersion.name,
+                userId: owner.id,
+                source: "remote",
+                occurredAt: now
+            },
+            "server"
+        );
+    },
+
     async _runSync(): Promise<number> {
         const auth = loadAuthState();
         if (!isServerAuthenticated(auth)) {
             throw new Error("Sign in to a server account first.");
+        }
+        if (backgroundFlushTimer) {
+            clearTimeout(backgroundFlushTimer);
+            backgroundFlushTimer = null;
         }
         const snap = await readStorage();
         const cache = snap.serverCache;
         setSyncStatus(computeStatusSnapshot(auth, cache, { phase: "syncing", message: "Syncing..." }));
 
         try {
+            let changedRemote = false;
+            let conflictCount = 0;
+
             // 1. flush pending deletions before pulling so deleted items don't resurrect
             const remainingDelScripts: string[] = [];
             for (const sid of cache.pendingScriptDeletes) {
@@ -831,6 +1025,7 @@ export const ScriptApiClient = {
                 throw new Error(`Shelf sync failed (HTTP ${remoteShelvesRes.status}).`);
             }
             const remoteShelves = (await remoteShelvesRes.json()) as ScreenplayShelfDto[];
+            const prevShelfJson = JSON.stringify(cache.shelves);
             const deletedShelfSet = new Set(cache.pendingShelfDeletes);
             const dirtyShelfSet = new Set(cache.dirtyShelfIds);
             const mergedShelvesMap = new Map<string, ScreenplayShelfDto>();
@@ -856,14 +1051,15 @@ export const ScriptApiClient = {
             }
             cache.shelves = Array.from(mergedShelvesMap.values());
             cache.dirtyShelfIds = remainingDirtyShelves;
+            if (JSON.stringify(cache.shelves) !== prevShelfJson) changedRemote = true;
 
-            // 3. fetch all user scripts on server and reconcile with local dirty flags + timestamps
-            const remoteRes = await authedFetch(auth, "/api/scripts?full=1");
+            // 3. fetch lightweight summaries first so unchanged megascripts are skipped
+            const remoteRes = await authedFetch(auth, "/api/scripts?full=0");
             if (!remoteRes.ok) {
                 throw new Error(`Sync fetch failed (HTTP ${remoteRes.status}).`);
             }
-            const remoteScripts = ((await remoteRes.json()) as any[]).map((r) => normalizeScript(r, "server"));
-            const remoteMap = new Map(remoteScripts.map((s) => [s.id, s]));
+            const remoteSummaries = (await remoteRes.json()) as ScreenplaySummaryDto[];
+            const remoteMap = new Map(remoteSummaries.map((s) => [s.id, s]));
             const dirtySet = new Set(cache.pendingScriptPushes);
             const remainingPushes: string[] = [];
             const clearedPushIds = new Set<string>();
@@ -872,71 +1068,149 @@ export const ScriptApiClient = {
 
             for (const local of localSnapshot) {
                 const snapRev = localScriptRevs.get(local.id) ?? 0;
-                const remote = remoteMap.get(local.id);
+                const remoteSummary = remoteMap.get(local.id);
                 const localBoard = readLocalBeatBoard(local.id) ?? local.beatBoard ?? null;
+                const localPayload = localBoard !== null ? { ...local, beatBoard: localBoard } : local;
                 const isDirty = dirtySet.has(local.id);
-                const localNewer = !remote || new Date(local.updatedAt).getTime() >= new Date(remote.updatedAt).getTime();
+                const baseUpdatedAt = cache.baseUpdatedAt[local.id] || "";
 
-                if (isDirty || localNewer) {
-                    const payload = localBoard !== null ? { ...local, beatBoard: localBoard } : local;
+                if (!remoteSummary) {
+                    const bodyStr = JSON.stringify(localPayload);
                     const pushRes = await authedFetch(auth, "/api/scripts", {
                         method: "POST",
-                        body: JSON.stringify(payload)
+                        body: bodyStr,
+                        keepalive: bodyStr.length < 60_000
                     });
                     if (!pushRes.ok) {
                         remainingPushes.push(local.id);
                         throw new Error(`Push failed for "${local.title}" (HTTP ${pushRes.status}).`);
                     }
                     const saved = normalizeScript(await pushRes.json(), "server");
-                    // upload only queued offline/moved snapshots so sync never re-posts full version history every cycle
-                    const queuedVerIds = cache.pendingVersionPushes[local.id] ?? [];
-                    if (queuedVerIds.length > 0) {
-                        const queuedSet = new Set(queuedVerIds);
-                        const sentVerIds = new Set<string>();
-                        const remainingVerIds = new Set<string>(queuedVerIds);
-                        for (const v of cache.versions[local.id] ?? []) {
-                            if (!queuedSet.has(v.id)) continue;
-                            const vRes = await authedFetch(auth, `/api/scripts/${encodeURIComponent(local.id)}/versions`, {
-                                method: "POST",
-                                body: JSON.stringify(v)
-                            }).catch(() => null);
-                            if (vRes?.ok) {
-                                sentVerIds.add(v.id);
-                                remainingVerIds.delete(v.id);
-                            }
-                        }
-                        const liveQueued = cache.pendingVersionPushes[local.id] ?? [];
-                        const nextQueued = liveQueued.filter((vid) => remainingVerIds.has(vid) || !sentVerIds.has(vid));
-                        if (nextQueued.length > 0) {
-                            cache.pendingVersionPushes[local.id] = nextQueued;
-                        } else {
-                            Reflect.deleteProperty(cache.pendingVersionPushes, local.id);
-                        }
-                    }
+                    cache.baseUpdatedAt[local.id] = saved.updatedAt;
+                    await this._flushVersionQueue(auth, cache, local.id);
                     const liveIdx = cache.scripts.findIndex((s) => s.id === local.id);
                     const editedDuringSync = (localScriptRevs.get(local.id) ?? 0) !== snapRev;
                     if (editedDuringSync) {
-                        // preserve newer local edits and re-queue push after this sync pass
                         remainingPushes.push(local.id);
                         needsFollowupSync = true;
                     } else if (liveIdx !== -1) {
                         cache.scripts[liveIdx] = saved;
                         clearedPushIds.add(local.id);
-                        if (Array.isArray(saved.beatBoard)) {
-                            writeLocalBeatBoard(saved.id, saved.beatBoard);
-                        }
+                        if (Array.isArray(saved.beatBoard)) writeLocalBeatBoard(saved.id, saved.beatBoard);
                     } else {
                         clearedPushIds.add(local.id);
                     }
                     syncedCount++;
-                } else if (remote) {
-                    const liveIdx = cache.scripts.findIndex((s) => s.id === local.id);
-                    const editedDuringSync =
-                        (localScriptRevs.get(local.id) ?? 0) !== snapRev || cache.pendingScriptPushes.includes(local.id);
-                    if (!editedDuringSync && liveIdx !== -1) {
-                        cache.scripts[liveIdx] = remote;
-                        if (Array.isArray(remote.beatBoard)) {
-                            writeLocalBeatBoard(remote.id, remote.beatBoard);
+                } else if (!isDirty) {
+                    const metaChanged =
+                        remoteSummary.updatedAt !== local.updatedAt ||
+                        remoteSummary.title !== local.title ||
+                        (remoteSummary.shelfId ?? null) !== (local.shelfId ?? null) ||
+                        (remoteSummary.category ?? null) !== (local.category ?? null);
+                    if (metaChanged) {
+                        const remote = await this._fetchRemoteScript(auth, local.id);
+                        const liveIdx = cache.scripts.findIndex((s) => s.id === local.id);
+                        const editedDuringSync =
+                            (localScriptRevs.get(local.id) ?? 0) !== snapRev || cache.pendingScriptPushes.includes(local.id);
+                        if (remote && !editedDuringSync && liveIdx !== -1) {
+                            cache.scripts[liveIdx] = remote;
+                            cache.baseUpdatedAt[remote.id] = remote.updatedAt;
+                            if (Array.isArray(remote.beatBoard)) writeLocalBeatBoard(remote.id, remote.beatBoard);
+                            changedRemote = true;
+                            emitEvent(
+                                {
+                                    type: "script.updated",
+                                    scriptId: remote.id,
+                                    userId: remote.ownerId,
+                                    source: "remote",
+                                    updatedAt: remote.updatedAt,
+                                    title: remote.title,
+                                    content: remote.content,
+                                    titlePage: remote.titlePage,
+                                    wordCount: remote.wordCount,
+                                    sceneCount: remote.sceneCount
+                                },
+                                "server"
+                            );
+                        }
+                    } else {
+                        cache.baseUpdatedAt[local.id] = remoteSummary.updatedAt;
+                    }
+                    await this._flushVersionQueue(auth, cache, local.id);
+                    syncedCount++;
+                } else {
+                    const remote = await this._fetchRemoteScript(auth, local.id);
+                    const editedDuringSync = (localScriptRevs.get(local.id) ?? 0) !== snapRev;
+
+                    if (remote && scriptPayloadEquals(localPayload, remote)) {
+                        cache.baseUpdatedAt[remote.id] = remote.updatedAt;
+                        await this._flushVersionQueue(auth, cache, local.id);
+                        if (editedDuringSync) {
+                            remainingPushes.push(local.id);
+                            needsFollowupSync = true;
+                        } else {
+                            const liveIdx = cache.scripts.findIndex((s) => s.id === local.id);
+                            if (liveIdx !== -1) cache.scripts[liveIdx] = remote;
+                            clearedPushIds.add(local.id);
+                        }
+                    } else if (remote && (!baseUpdatedAt || remote.updatedAt !== baseUpdatedAt)) {
+                        // another device updated this script (or legacy dirty entry has no base): preserve local in version history and adopt remote
+                        await this._preserveConflict(auth, cache, localPayload, remote, editedDuringSync);
+                        conflictCount++;
+                        changedRemote = true;
+                        if (editedDuringSync) {
+                            remainingPushes.push(local.id);
+                            needsFollowupSync = true;
+                        } else {
+                            clearedPushIds.add(local.id);
+                        }
+                    } else {
+                        const bodyObj = baseUpdatedAt ? { ...localPayload, expectedUpdatedAt: baseUpdatedAt } : localPayload;
+                        const bodyStr = JSON.stringify(bodyObj);
+                        const pushRes = await authedFetch(auth, "/api/scripts", {
+                            method: "POST",
+                            body: bodyStr,
+                            keepalive: bodyStr.length < 60_000
+                        });
+                        if (pushRes.status === 409) {
+                            const errBody = (await pushRes.json().catch(() => null)) as { serverScript?: unknown } | null;
+                            const conflictRemote = errBody?.serverScript
+                                ? normalizeScript(errBody.serverScript, "server")
+                                : await this._fetchRemoteScript(auth, local.id);
+                            if (conflictRemote) {
+                                const stillEdited = (localScriptRevs.get(local.id) ?? 0) !== snapRev;
+                                await this._preserveConflict(auth, cache, localPayload, conflictRemote, stillEdited);
+                                conflictCount++;
+                                changedRemote = true;
+                                if (stillEdited) {
+                                    remainingPushes.push(local.id);
+                                    needsFollowupSync = true;
+                                } else {
+                                    clearedPushIds.add(local.id);
+                                }
+                            } else {
+                                remainingPushes.push(local.id);
+                            }
+                        } else if (!pushRes.ok) {
+                            remainingPushes.push(local.id);
+                            throw new Error(`Push failed for "${local.title}" (HTTP ${pushRes.status}).`);
+                        } else {
+                            const saved = normalizeScript(await pushRes.json(), "server");
+                            // always advance baseUpdatedAt to server's new timestamp so a followup edit does not self-conflict
+                            cache.baseUpdatedAt[local.id] = saved.updatedAt;
+                            await this._flushVersionQueue(auth, cache, local.id);
+                            const liveIdx = cache.scripts.findIndex((s) => s.id === local.id);
+                            const postEdited = (localScriptRevs.get(local.id) ?? 0) !== snapRev;
+                            if (postEdited) {
+                                remainingPushes.push(local.id);
+                                needsFollowupSync = true;
+                            } else if (liveIdx !== -1) {
+                                cache.scripts[liveIdx] = saved;
+                                clearedPushIds.add(local.id);
+                                if (Array.isArray(saved.beatBoard)) writeLocalBeatBoard(saved.id, saved.beatBoard);
+                            } else {
+                                clearedPushIds.add(local.id);
+                            }
                         }
                     }
                     syncedCount++;
@@ -946,15 +1220,19 @@ export const ScriptApiClient = {
 
             // 4. pull remaining scripts belonging to this account that aren't cached locally yet
             const deletedScriptSet = new Set(cache.pendingScriptDeletes);
-            for (const remote of remoteMap.values()) {
-                if (deletedScriptSet.has(remote.id)) continue;
-                if (!cache.scripts.some((s) => s.id === remote.id)) {
-                    cache.scripts.push(remote);
-                    cache.versions[remote.id] = cache.versions[remote.id] ?? [];
-                    if (Array.isArray(remote.beatBoard)) {
-                        writeLocalBeatBoard(remote.id, remote.beatBoard);
+            for (const remoteSummary of remoteMap.values()) {
+                if (deletedScriptSet.has(remoteSummary.id)) continue;
+                if (!cache.scripts.some((s) => s.id === remoteSummary.id)) {
+                    const remote = await this._fetchRemoteScript(auth, remoteSummary.id);
+                    if (!remote) continue;
+                    if (!cache.scripts.some((s) => s.id === remote.id)) {
+                        cache.scripts.push(remote);
+                        cache.baseUpdatedAt[remote.id] = remote.updatedAt;
+                        cache.versions[remote.id] = cache.versions[remote.id] ?? [];
+                        if (Array.isArray(remote.beatBoard)) writeLocalBeatBoard(remote.id, remote.beatBoard);
+                        changedRemote = true;
+                        syncedCount++;
                     }
-                    syncedCount++;
                 }
             }
 
@@ -968,8 +1246,22 @@ export const ScriptApiClient = {
                 }
             }
             cache.lastSyncedAt = new Date().toISOString();
+            if (changedRemote || conflictCount > 0) syncDataRevision += 1;
+            lastConflictCount = conflictCount;
             await writeStorage(snap);
-            setSyncStatus(computeStatusSnapshot(auth, cache, { phase: "idle", message: "Synced" }));
+            setSyncStatus(
+                computeStatusSnapshot(auth, cache, {
+                    phase: "idle",
+                    conflictCount,
+                    dataRevision: syncDataRevision,
+                    message:
+                        conflictCount > 0
+                            ? `Conflict preserved in Version History (${conflictCount})`
+                            : cache.pendingScriptPushes.length > 0
+                              ? `${cache.pendingScriptPushes.length} pending change(s)`
+                              : "Synced"
+                })
+            );
             return syncedCount;
         } catch (err) {
             const msg = err instanceof Error ? err.message : "Sync failed.";

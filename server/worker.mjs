@@ -1,4 +1,4 @@
-import { createServerHandler, HttpError } from "./shared.mjs";
+import { createServerHandler, HttpError, nextMonotonicIso, scriptFieldsMatch } from "./shared.mjs";
 
 let schemaInitPromise = null;
 
@@ -344,27 +344,33 @@ function createD1Adapter(d1) {
         async upsertScript(userId, owner, body) {
             const now = new Date().toISOString();
             const id = String(body.id || crypto.randomUUID());
-            const existing = await d1.prepare("SELECT id, owner_id, beat_board_json FROM scripts WHERE id = ?").bind(id).first();
-            if (existing && existing.owner_id !== userId) {
+            const existingRow = await d1.prepare("SELECT * FROM scripts WHERE id = ?").bind(id).first();
+            if (existingRow && existingRow.owner_id !== userId) {
                 throw new HttpError(403, "script not owned by account");
             }
-            const title = String(body.title || "Untitled Screenplay").trim() || "Untitled Screenplay";
-            const content = body.content ?? { type: "doc", content: [{ type: "sceneHeading", content: [] }] };
-            const titlePage = body.titlePage ?? null;
-            const beatBoardJson =
-                body.beatBoard !== undefined
-                    ? body.beatBoard === null
-                        ? null
-                        : JSON.stringify(body.beatBoard)
-                    : existing?.beat_board_json ?? null;
-            const shelfId = body.shelfId ?? null;
-            const category = body.category ?? null;
-            const wordCount = Number(body.wordCount || 0);
-            const sceneCount = Number(body.sceneCount || 0);
-            const createdAt = body.createdAt || now;
-            const updatedAt = body.updatedAt || now;
+            const existing = existingRow ? rowToScript(existingRow) : null;
+            const title = String(body.title || existing?.title || "Untitled Screenplay").trim() || "Untitled Screenplay";
+            const content = body.content ?? existing?.content ?? { type: "doc", content: [{ type: "sceneHeading", content: [] }] };
+            const titlePage = body.titlePage !== undefined ? body.titlePage : existing?.titlePage ?? null;
+            const beatBoard = body.beatBoard !== undefined ? body.beatBoard : existing?.beatBoard ?? null;
+            const beatBoardJson = beatBoard === null ? null : JSON.stringify(beatBoard);
+            const shelfId = body.shelfId !== undefined ? body.shelfId : existing?.shelfId ?? null;
+            const category = body.category !== undefined ? body.category : existing?.category ?? null;
+            const wordCount = body.wordCount !== undefined ? Number(body.wordCount || 0) : existing?.wordCount || 0;
+            const sceneCount = body.sceneCount !== undefined ? Number(body.sceneCount || 0) : existing?.sceneCount || 0;
+            const nextFields = { title, content, titlePage, beatBoard, shelfId, category };
 
             if (existing) {
+                const same = scriptFieldsMatch(existing, nextFields);
+                if (body.expectedUpdatedAt && existing.updatedAt !== body.expectedUpdatedAt) {
+                    if (same) return { created: false, script: existing };
+                    throw new HttpError(409, "conflict", { error: "conflict", serverScript: existing });
+                }
+                if (same) {
+                    return { created: false, script: existing };
+                }
+                // keep updatedAt strictly monotonic on server clock so skewed clients cannot clobber newer writes
+                const updatedAt = nextMonotonicIso(existing.updatedAt);
                 await d1.prepare(
                     `UPDATE scripts SET
                         owner_json = ?, title = ?, content_json = ?, title_page_json = ?,
@@ -388,6 +394,7 @@ function createD1Adapter(d1) {
                     )
                     .run();
             } else {
+                const createdAt = body.createdAt || now;
                 await d1.prepare(
                     `INSERT INTO scripts (
                         id, owner_id, owner_json, title, content_json, title_page_json,
@@ -408,7 +415,7 @@ function createD1Adapter(d1) {
                         wordCount,
                         sceneCount,
                         createdAt,
-                        updatedAt
+                        now
                     )
                     .run();
             }
@@ -417,27 +424,24 @@ function createD1Adapter(d1) {
         },
 
         async patchScript(userId, id, body) {
-            const prev = await d1.prepare("SELECT * FROM scripts WHERE id = ? AND owner_id = ?").bind(id, userId).first();
-            if (!prev) return null;
+            const prevRow = await d1.prepare("SELECT * FROM scripts WHERE id = ? AND owner_id = ?").bind(id, userId).first();
+            if (!prevRow) return null;
+            const prev = rowToScript(prevRow);
             const title = body.title !== undefined ? String(body.title).trim() || prev.title : prev.title;
-            const contentJson = body.content !== undefined ? JSON.stringify(body.content) : prev.content_json;
-            const titlePageJson =
-                body.titlePage !== undefined
-                    ? body.titlePage === null
-                        ? null
-                        : JSON.stringify(body.titlePage)
-                    : prev.title_page_json;
-            const beatBoardJson =
-                body.beatBoard !== undefined
-                    ? body.beatBoard === null
-                        ? null
-                        : JSON.stringify(body.beatBoard)
-                    : prev.beat_board_json;
-            const shelfId = body.shelfId !== undefined ? body.shelfId : prev.shelf_id;
+            const content = body.content !== undefined ? body.content : prev.content;
+            const titlePage = body.titlePage !== undefined ? body.titlePage : prev.titlePage;
+            const beatBoard = body.beatBoard !== undefined ? body.beatBoard : prev.beatBoard ?? null;
+            const shelfId = body.shelfId !== undefined ? body.shelfId : prev.shelfId;
             const category = body.category !== undefined ? body.category : prev.category;
-            const wordCount = body.wordCount !== undefined ? Number(body.wordCount) : prev.word_count;
-            const sceneCount = body.sceneCount !== undefined ? Number(body.sceneCount) : prev.scene_count;
-            const updatedAt = body.updatedAt || new Date().toISOString();
+            const wordCount = body.wordCount !== undefined ? Number(body.wordCount) : prev.wordCount;
+            const sceneCount = body.sceneCount !== undefined ? Number(body.sceneCount) : prev.sceneCount;
+            const same = scriptFieldsMatch(prev, { title, content, titlePage, beatBoard, shelfId, category });
+            if (body.expectedUpdatedAt && prev.updatedAt !== body.expectedUpdatedAt) {
+                if (same) return prev;
+                throw new HttpError(409, "conflict", { error: "conflict", serverScript: prev });
+            }
+            if (same) return prev;
+            const updatedAt = nextMonotonicIso(prev.updatedAt);
 
             await d1.prepare(
                 `UPDATE scripts SET
@@ -445,7 +449,19 @@ function createD1Adapter(d1) {
                     shelf_id = ?, category = ?, scope = 'server', word_count = ?, scene_count = ?, updated_at = ?
                 WHERE id = ? AND owner_id = ?`
             )
-                .bind(title, contentJson, titlePageJson, beatBoardJson, shelfId, category, wordCount, sceneCount, updatedAt, id, userId)
+                .bind(
+                    title,
+                    JSON.stringify(content),
+                    titlePage === null ? null : JSON.stringify(titlePage),
+                    beatBoard === null ? null : JSON.stringify(beatBoard),
+                    shelfId,
+                    category,
+                    wordCount,
+                    sceneCount,
+                    updatedAt,
+                    id,
+                    userId
+                )
                 .run();
             const updated = await d1.prepare("SELECT * FROM scripts WHERE id = ?").bind(id).first();
             return rowToScript(updated);

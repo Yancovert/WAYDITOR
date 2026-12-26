@@ -158,10 +158,28 @@ async function readJsonBody(request) {
 }
 
 export class HttpError extends Error {
-    constructor(status, message) {
+    constructor(status, message, body = null) {
         super(message);
         this.status = status;
+        this.body = body;
     }
+}
+
+export function nextMonotonicIso(prevIso) {
+    const nowMs = Date.now();
+    const prevMs = prevIso ? Date.parse(prevIso) : NaN;
+    return new Date(Number.isFinite(prevMs) && nowMs <= prevMs ? prevMs + 1 : nowMs).toISOString();
+}
+
+export function scriptFieldsMatch(a, b) {
+    return (
+        a.title === b.title &&
+        JSON.stringify(a.content) === JSON.stringify(b.content) &&
+        JSON.stringify(a.titlePage ?? null) === JSON.stringify(b.titlePage ?? null) &&
+        JSON.stringify(a.beatBoard ?? null) === JSON.stringify(b.beatBoard ?? null) &&
+        (a.shelfId ?? null) === (b.shelfId ?? null) &&
+        (a.category ?? null) === (b.category ?? null)
+    );
 }
 
 function validateUsername(raw) {
@@ -577,7 +595,7 @@ export function createServerHandler(db) {
             return jsonResponse(404, { error: "not found" });
         } catch (err) {
             if (err instanceof HttpError) {
-                return jsonResponse(err.status, { error: err.message });
+                return jsonResponse(err.status, err.body ?? { error: err.message });
             }
             return jsonResponse(400, { error: err instanceof Error ? err.message : "bad request" });
         }

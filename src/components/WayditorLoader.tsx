@@ -1,6 +1,7 @@
 "use client";
 
 import React from "react";
+import { WayditorMark } from "./WayditorMark";
 
 interface WayditorLoaderProps {
     size?: "sm" | "md" | "lg";
@@ -8,10 +9,10 @@ interface WayditorLoaderProps {
     label?: string;
 }
 
-const sizeClasses = {
-    sm: "w-6 h-6 border-2",
-    md: "w-9 h-9 border-2",
-    lg: "w-12 h-12 border-[3px]"
+const markSizes = {
+    sm: 24,
+    md: 36,
+    lg: 48
 } as const;
 
 export function WayditorLoader({ size = "md", className = "", label }: WayditorLoaderProps) {
@@ -21,8 +22,12 @@ export function WayditorLoader({ size = "md", className = "", label }: WayditorL
             role="status"
             aria-label={label ?? "Loading"}
         >
-            <div className={`${sizeClasses[size]} rounded-full border-zinc-700 border-t-zinc-200 animate-spin`} />
-            {label && <p className="text-zinc-400 font-mono text-xs tracking-wider uppercase">{label}</p>}
+            <WayditorMark
+                size={markSizes[size]}
+                animated
+                className="border border-[#24262d] shadow-lg shadow-black/50"
+            />
+            {label && <p className="text-zinc-400 font-mono text-[11px] tracking-[0.18em] uppercase">{label}</p>}
         </div>
     );
 }

@@ -53,6 +53,7 @@ import { TitlePage, type TitlePageData } from "@/components/TitlePage";
 import { InsertImageDialog } from "@/components/InsertImageDialog";
 import { MobileKeyboardToolbar } from "@/components/MobileKeyboardToolbar";
 import { MobileFormatRail } from "@/components/MobileFormatRail";
+import { WayditorLoader } from "@/components/WayditorLoader";
 import { GrammarCheck, grammarPluginKey } from "@/editor/extensions/GrammarCheck";
 import { GrammarPopover } from "@/components/GrammarPopover";
 import { GrammarDrawer } from "@/components/GrammarDrawer";
@@ -1833,6 +1834,9 @@ function ScreenplayEditorContent() {
                             if (!isCancelled && serverVersions.length > 0) {
                                 setVersions(serverVersions.map(toClientVersionSnapshot));
                             }
+                            if (!isCancelled && script.scope === "server") {
+                                void ScriptApiClient.syncWithServer().catch(() => {});
+                            }
                         }
                     } catch (e) {
                         console.error("Failed to load script", e);
@@ -1933,14 +1937,14 @@ function ScreenplayEditorContent() {
 
         const unsubscribe = subscribeToScriptEvents(activeId, (event: ScreenplayEventDto) => {
             if (event.scriptId !== activeId) return;
-            // ignore echo from own keystrokes
-            if (userRef.current?.id && event.userId === userRef.current.id) return;
+            // ignore echo from own local keystrokes, but still apply remote syncs from the same account on another device
+            if (event.source !== "remote" && userRef.current?.id && event.userId === userRef.current.id) return;
 
             if (event.type === "script.updated") {
-                if (event.title && event.title !== scriptTitle) {
+                if (titleSaveRef.current === null && event.title && event.title !== scriptTitle) {
                     setScriptTitle(event.title);
                 }
-                if (event.titlePage) {
+                if (titlePageSaveRef.current === null && event.titlePage) {
                     const tp = event.titlePage as any;
                     setTitlePageData((prev) => ({
                         ...prev,
@@ -1956,6 +1960,9 @@ function ScreenplayEditorContent() {
                     applyRemoteContent(editor, event.content, event.updatedAt);
                 }
             } else if (event.type === "script.version_created") {
+                if (event.source === "remote" && event.name.startsWith("Conflict backup")) {
+                    announce("Sync conflict detected: your local edits were saved to Version History.");
+                }
                 ScriptApiClient.listVersions(activeId)
                     .then((dtos) => setVersions(dtos.map(toClientVersionSnapshot)))
                     .catch(() => {});
@@ -2009,11 +2016,15 @@ function ScreenplayEditorContent() {
                     const editSeq = localEditSeqRef.current;
                     remoteSaveInFlightRef.current = true;
                     updateScript(activeId, { wordCount: words, sceneCount: detectedSceneCount });
-                    ScriptApiClient.updateScript(activeId, {
-                        content: json,
-                        wordCount: words,
-                        sceneCount: detectedSceneCount
-                    })
+                    ScriptApiClient.updateScript(
+                        activeId,
+                        {
+                            content: json,
+                            wordCount: words,
+                            sceneCount: detectedSceneCount
+                        },
+                        { immediate: true }
+                    )
                         .then((saved) => {
                             if (activeId === scriptIdRef.current) {
                                 if (saved?.updatedAt) lastRemoteUpdatedAtRef.current = saved.updatedAt;
@@ -2055,9 +2066,12 @@ function ScreenplayEditorContent() {
             ScriptApiClient.hasPendingPush(activeId);
 
         const interval = setInterval(async () => {
-            if (isEditingBusy()) return;
+            if (isEditingBusy() || document.visibilityState !== "visible") return;
 
             try {
+                if (userRef.current) {
+                    await ScriptApiClient.syncWithServer().catch(() => {});
+                }
                 const script = await ScriptApiClient.getScript(activeId);
                 if (!script || isEditingBusy()) return;
 
@@ -2270,14 +2284,14 @@ function ScreenplayEditorContent() {
 
     if (!mounted) {
         return (
-            <div className="flex items-center justify-center min-h-dvh bg-[#1a1c1f] text-zinc-400 font-mono text-xs select-none">
-                Initializing Editor...
+            <div className="flex items-center justify-center min-h-dvh bg-[#0f1012] text-zinc-400 font-mono text-xs select-none">
+                <WayditorLoader size="md" label="Initializing Editor" />
             </div>
         );
     }
 
     return (
-        <div className="flex flex-col h-dvh overflow-hidden bg-[#1a1c1f] script-editor-page">
+        <div className="flex flex-col h-dvh overflow-hidden bg-[#0f1012] script-editor-page">
             <p id="screenplay-editor-help" className="sr-only">
                 Tab and Shift+Tab change the screenplay element. To leave the editor with the keyboard, press Escape then Tab, or press
                 Control+M to make Tab move focus. Control+Slash opens the block menu; Alt+Shift+Up or Down moves the current block.
@@ -3049,7 +3063,7 @@ function ScreenplayEditorContent() {
                 {/* Bottom-Right Status Capsule */}
                 {!isFocusMode && layoutMode !== "beatboard" && layoutMode !== "outline" && (
                     <div
-                        className={`no-print fixed bottom-[calc(3.6rem+var(--vv-bottom,0px)+env(safe-area-inset-bottom))] md:bottom-5 z-30 flex items-center gap-2 px-2.5 md:px-3 py-1 md:py-1.5 bg-[#16171a]/95 hover:bg-[#212326] border border-[#33353a] rounded-full text-[11px] md:text-xs font-mono text-zinc-400 shadow-xl backdrop-blur-md select-none transition-all ${
+                        className={`no-print fixed bottom-[calc(3.6rem+var(--vv-bottom,0px)+env(safe-area-inset-bottom))] md:bottom-[4.25rem] xl:bottom-5 z-30 flex items-center gap-2 px-2.5 md:px-3 py-1 md:py-1.5 bg-[#111215]/95 hover:bg-[#191b21] border border-[#24262d] rounded-full text-[11px] md:text-xs font-mono text-zinc-400 shadow-xl backdrop-blur-md select-none transition-all ${
                             isGrammarOpen || isNotesOpen || isHistoryOpen || isStashOpen
                                 ? "right-3 md:right-[21.5rem] lg:right-[23.5rem]"
                                 : "right-3 md:right-6"
