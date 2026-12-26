@@ -154,7 +154,7 @@ export function ScreenplayToolbar({
     }
 
     return (
-        <header className="no-print flex flex-wrap md:flex-nowrap items-center justify-between gap-x-1 md:gap-x-2 md:min-h-[44px] pt-[env(safe-area-inset-top)] px-2 sm:px-3 bg-[#16171a] border-b border-[#33353a] text-xs text-zinc-300 select-none shrink-0 z-30">
+        <header className="no-print flex flex-wrap md:flex-nowrap items-center justify-between gap-x-1 md:gap-x-2 md:min-h-[44px] pt-[env(safe-area-inset-top)] px-2 sm:px-3 bg-[#111215] border-b border-[#24262d] text-xs text-zinc-300 select-none shrink-0 z-30">
             {/* Row 1 Left (desktop left): Back, Outline Toggle, Full Readable Title */}
             <div className="order-1 flex items-center gap-1 sm:gap-2 flex-1 md:flex-initial min-w-0 py-1.5 md:py-0">
                 <Link
@@ -241,18 +241,22 @@ export function ScreenplayToolbar({
             </div>
 
             {/* Mobile Row Break */}
-            <div className="order-3 w-full h-px bg-[#26282c] md:hidden" aria-hidden="true" />
+            <div className="order-3 w-full h-px bg-[#1f2127] md:hidden" aria-hidden="true" />
 
             {/* Row 2 Left (desktop center): Tabs (Script | Beats | Outline) */}
-            <div role="group" aria-label="View" className="order-4 md:order-2 flex items-center gap-0.5 sm:gap-1 py-1 md:py-0 text-xs font-medium shrink-0">
+            <div
+                role="group"
+                aria-label="View"
+                className="order-4 md:order-2 flex items-center gap-0.5 my-1 md:my-0 p-0.5 rounded-lg bg-[#181a1f] border border-[#24262d] text-xs font-medium shrink-0"
+            >
                 <button
                     type="button"
                     onClick={() => setLayoutMode("script")}
                     aria-pressed={layoutMode === "script"}
-                    className={`min-h-7 md:min-h-6 px-2.5 py-1 rounded transition-colors ${
+                    className={`wd-press min-h-6 px-2.5 py-0.5 rounded-md cursor-pointer ${
                         layoutMode === "script"
-                            ? "text-zinc-100 font-semibold border-b-2 border-[#4c8aec]"
-                            : "text-zinc-400 hover:text-zinc-200"
+                            ? "bg-[#f4f4f5] text-[#09090b] font-semibold shadow-xs"
+                            : "text-zinc-400 hover:text-zinc-100 hover:bg-[#23262e]"
                     }`}
                 >
                     Script
@@ -262,10 +266,10 @@ export function ScreenplayToolbar({
                     type="button"
                     onClick={() => setLayoutMode("beatboard")}
                     aria-pressed={layoutMode === "beatboard"}
-                    className={`min-h-7 md:min-h-6 px-2.5 py-1 rounded transition-colors ${
+                    className={`wd-press min-h-6 px-2.5 py-0.5 rounded-md cursor-pointer ${
                         layoutMode === "beatboard"
-                            ? "text-zinc-100 font-semibold border-b-2 border-[#4c8aec]"
-                            : "text-zinc-400 hover:text-zinc-200"
+                            ? "bg-[#f4f4f5] text-[#09090b] font-semibold shadow-xs"
+                            : "text-zinc-400 hover:text-zinc-100 hover:bg-[#23262e]"
                     }`}
                 >
                     Beats
@@ -275,10 +279,10 @@ export function ScreenplayToolbar({
                     type="button"
                     onClick={() => setLayoutMode("outline")}
                     aria-pressed={layoutMode === "outline"}
-                    className={`min-h-7 md:min-h-6 px-2.5 py-1 rounded transition-colors ${
+                    className={`wd-press min-h-6 px-2.5 py-0.5 rounded-md cursor-pointer ${
                         layoutMode === "outline"
-                            ? "text-zinc-100 font-semibold border-b-2 border-[#4c8aec]"
-                            : "text-zinc-400 hover:text-zinc-200"
+                            ? "bg-[#f4f4f5] text-[#09090b] font-semibold shadow-xs"
+                            : "text-zinc-400 hover:text-zinc-100 hover:bg-[#23262e]"
                     }`}
                 >
                     Outline
@@ -444,7 +448,7 @@ export function ScreenplayToolbar({
                         aria-haspopup="menu"
                         aria-expanded={showExportMenu}
                         aria-controls={showExportMenu ? "toolbar-export-menu" : undefined}
-                        className="flex items-center gap-1 min-h-8 md:min-h-6 px-2 py-1 bg-[#27292c] hover:bg-[#25262a] border border-[#33353a] rounded-lg text-zinc-300 transition-colors text-[11px]"
+                        className="wd-press flex items-center gap-1 min-h-8 md:min-h-6 px-2 py-1 bg-[#1b1d23] hover:bg-[#252830] border border-[#2a2d36] rounded-lg text-zinc-200 text-[11px] cursor-pointer"
                         title="Export Screenplay"
                     >
                         <Download className="w-3.5 h-3.5 md:w-3 md:h-3 text-[#60a5fa]" aria-hidden="true" />
@@ -458,7 +462,7 @@ export function ScreenplayToolbar({
                             role="menu"
                             aria-label="Export and import"
                             onClick={(e) => e.stopPropagation()}
-                            className="absolute right-0 top-8 z-40 w-44 max-w-[calc(100vw-2rem)] bg-[#212326] border border-[#33353a] rounded-xl shadow-2xl p-1 text-xs space-y-0.5 animate-in fade-in"
+                            className="wd-pop absolute right-0 top-8 z-40 w-44 max-w-[calc(100vw-2rem)] bg-[#14161a] border border-[#2a2d36] rounded-xl shadow-2xl shadow-black/75 p-1 text-xs space-y-0.5"
                         >
                             <button
                                 type="button"

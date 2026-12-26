@@ -142,7 +142,7 @@ export function ArcElementMenu({ editor, isOpen, onClose, position, align = "doc
             role="menu"
             aria-label="Screenplay element"
             style={style}
-            className="no-print w-56 max-w-[calc(100vw-1rem)] bg-[#1a1b1f] border border-[#2d2f36] rounded-xl shadow-2xl p-1 text-xs select-none space-y-0.5 animate-in fade-in duration-100"
+            className="wd-pop no-print w-56 max-w-[calc(100vw-1rem)] bg-[#14161a] border border-[#2a2d36] rounded-xl shadow-2xl shadow-black/80 p-1 text-xs select-none space-y-0.5"
         >
             {SCREENPLAY_ELEMENT_ITEMS.map((item) => {
                 const Icon = item.icon;

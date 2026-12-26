@@ -80,8 +80,8 @@ export const ArcShortcutDock = React.memo(function ArcShortcutDock({
     };
 
     return (
-        <div className="no-print hidden md:flex absolute bottom-5 inset-x-0 justify-center pointer-events-none z-40 select-none px-44">
-            <div className="relative pointer-events-auto">
+        <div className="no-print hidden md:flex absolute bottom-5 inset-x-0 justify-center pointer-events-none z-40 select-none px-4 xl:px-48">
+            <div className="relative pointer-events-auto max-w-full">
                 <ArcElementMenu
                     id="dock-element-menu"
                     editor={editor}
@@ -94,7 +94,7 @@ export const ArcShortcutDock = React.memo(function ArcShortcutDock({
                 <div
                     role="group"
                     aria-label="Formatting shortcuts"
-                    className="flex flex-wrap items-center justify-center gap-0.5 max-w-[calc(100vw-2rem)] px-2 py-1.5 bg-[#16171a]/98 border border-[#33353a] rounded-2xl shadow-2xl shadow-black/80 backdrop-blur-md text-zinc-400"
+                    className="flex flex-nowrap overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden items-center gap-0.5 max-w-full px-2 py-1.5 bg-[#111215]/96 border border-[#24262d] rounded-xl shadow-2xl shadow-black/80 backdrop-blur-md text-zinc-400"
                 >
                     <button
                         type="button"

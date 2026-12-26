@@ -2,7 +2,7 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
-import { createServerHandler, HttpError, MAX_BODY_BYTES } from "./shared.mjs";
+import { createServerHandler, HttpError, MAX_BODY_BYTES, nextMonotonicIso, scriptFieldsMatch } from "./shared.mjs";
 
 const PORT = Number(process.env.PORT || process.env.WAYDITOR_PORT || 8787);
 const HOST = process.env.HOST || "0.0.0.0";
@@ -269,21 +269,40 @@ export function createJsonAdapter(storePath = STORE_PATH) {
                 throw new HttpError(403, "script not owned by account");
             }
             const prev = existingIdx >= 0 ? st.scripts[existingIdx] : null;
+            const title = String(body.title || prev?.title || "Untitled Screenplay").trim() || "Untitled Screenplay";
+            const content = body.content ?? prev?.content ?? { type: "doc", content: [{ type: "sceneHeading", content: [] }] };
+            const titlePage = body.titlePage !== undefined ? body.titlePage : prev?.titlePage ?? null;
+            const beatBoard = body.beatBoard !== undefined ? body.beatBoard : prev?.beatBoard ?? null;
+            const shelfId = body.shelfId !== undefined ? body.shelfId : prev?.shelfId ?? null;
+            const category = body.category !== undefined ? body.category : prev?.category ?? null;
+            const wordCount = body.wordCount !== undefined ? Number(body.wordCount) : prev?.wordCount || 0;
+            const sceneCount = body.sceneCount !== undefined ? Number(body.sceneCount) : prev?.sceneCount || 0;
+
+            if (prev) {
+                const same = scriptFieldsMatch(prev, { title, content, titlePage, beatBoard, shelfId, category });
+                if (body.expectedUpdatedAt && prev.updatedAt !== body.expectedUpdatedAt) {
+                    if (same) return { created: false, script: prev };
+                    throw new HttpError(409, "conflict", { error: "conflict", serverScript: prev });
+                }
+                if (same) return { created: false, script: prev };
+            }
+
             const script = {
                 id,
                 ownerId: userId,
                 owner,
-                title: String(body.title || prev?.title || "Untitled Screenplay").trim() || "Untitled Screenplay",
-                content: body.content ?? prev?.content ?? { type: "doc", content: [{ type: "sceneHeading", content: [] }] },
-                titlePage: body.titlePage !== undefined ? body.titlePage : prev?.titlePage ?? null,
-                beatBoard: body.beatBoard !== undefined ? body.beatBoard : prev?.beatBoard ?? null,
-                shelfId: body.shelfId !== undefined ? body.shelfId : prev?.shelfId ?? null,
-                category: body.category !== undefined ? body.category : prev?.category ?? null,
+                title,
+                content,
+                titlePage,
+                beatBoard,
+                shelfId,
+                category,
                 scope: "server",
-                wordCount: body.wordCount !== undefined ? Number(body.wordCount) : prev?.wordCount || 0,
-                sceneCount: body.sceneCount !== undefined ? Number(body.sceneCount) : prev?.sceneCount || 0,
+                wordCount,
+                sceneCount,
                 createdAt: prev?.createdAt || body.createdAt || now,
-                updatedAt: body.updatedAt || now
+                // keep updatedAt strictly monotonic on server clock so skewed clients cannot clobber newer writes
+                updatedAt: prev ? nextMonotonicIso(prev.updatedAt) : now
             };
             if (existingIdx >= 0) {
                 st.scripts[existingIdx] = script;
@@ -300,18 +319,32 @@ export function createJsonAdapter(storePath = STORE_PATH) {
             const idx = st.scripts.findIndex((s) => s.id === id && s.ownerId === userId);
             if (idx === -1) return null;
             const prev = st.scripts[idx];
+            const title = body.title !== undefined ? String(body.title).trim() || prev.title : prev.title;
+            const content = body.content !== undefined ? body.content : prev.content;
+            const titlePage = body.titlePage !== undefined ? body.titlePage : prev.titlePage;
+            const beatBoard = body.beatBoard !== undefined ? body.beatBoard : prev.beatBoard ?? null;
+            const shelfId = body.shelfId !== undefined ? body.shelfId : prev.shelfId;
+            const category = body.category !== undefined ? body.category : prev.category;
+            const wordCount = body.wordCount !== undefined ? Number(body.wordCount) : prev.wordCount;
+            const sceneCount = body.sceneCount !== undefined ? Number(body.sceneCount) : prev.sceneCount;
+            const same = scriptFieldsMatch(prev, { title, content, titlePage, beatBoard, shelfId, category });
+            if (body.expectedUpdatedAt && prev.updatedAt !== body.expectedUpdatedAt) {
+                if (same) return prev;
+                throw new HttpError(409, "conflict", { error: "conflict", serverScript: prev });
+            }
+            if (same) return prev;
             const updated = {
                 ...prev,
-                title: body.title !== undefined ? String(body.title).trim() || prev.title : prev.title,
-                content: body.content !== undefined ? body.content : prev.content,
-                titlePage: body.titlePage !== undefined ? body.titlePage : prev.titlePage,
-                beatBoard: body.beatBoard !== undefined ? body.beatBoard : prev.beatBoard ?? null,
-                shelfId: body.shelfId !== undefined ? body.shelfId : prev.shelfId,
-                category: body.category !== undefined ? body.category : prev.category,
+                title,
+                content,
+                titlePage,
+                beatBoard,
+                shelfId,
+                category,
                 scope: "server",
-                wordCount: body.wordCount !== undefined ? Number(body.wordCount) : prev.wordCount,
-                sceneCount: body.sceneCount !== undefined ? Number(body.sceneCount) : prev.sceneCount,
-                updatedAt: body.updatedAt || new Date().toISOString()
+                wordCount,
+                sceneCount,
+                updatedAt: nextMonotonicIso(prev.updatedAt)
             };
             st.scripts[idx] = updated;
             write(st);

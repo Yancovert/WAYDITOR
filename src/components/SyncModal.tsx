@@ -293,7 +293,13 @@ export function SyncModal({ open, onClose, onSynced, localCount = 0 }: SyncModal
                             </button>
                         </div>
                         <div className="text-[11px] text-zinc-500 font-mono truncate">{auth.serverUrl}</div>
-                        <div className="text-[11px] text-emerald-400 font-mono">{syncStatus.message}</div>
+                        <div
+                            className={`text-[11px] font-mono ${
+                                syncStatus.phase === "error" || syncStatus.conflictCount > 0 ? "text-amber-400" : "text-emerald-400"
+                            }`}
+                        >
+                            {syncStatus.message}
+                        </div>
                     </div>
 
                     {localCount > 0 && (

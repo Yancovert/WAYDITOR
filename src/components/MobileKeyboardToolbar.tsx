@@ -103,7 +103,7 @@ export const MobileKeyboardToolbar = React.memo(function MobileKeyboardToolbar({
         <aside
             aria-label="Screenplay element accessory bar"
             style={{ bottom: "var(--vv-bottom, 0px)" }}
-            className="no-print md:hidden fixed left-0 right-0 z-40 bg-[#16171a]/98 border-t border-[#33353a] backdrop-blur-md px-2 py-1.5 flex items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden select-none shadow-2xl pb-[max(0.375rem,env(safe-area-inset-bottom))]"
+            className="no-print md:hidden fixed left-0 right-0 z-40 bg-[#111215]/96 border-t border-[#24262d] backdrop-blur-md px-2 py-1.5 flex items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden select-none shadow-2xl pb-[max(0.375rem,env(safe-area-inset-bottom))]"
         >
             <div className="flex items-center gap-1 min-w-max">
                 <button
@@ -141,10 +141,10 @@ export const MobileKeyboardToolbar = React.memo(function MobileKeyboardToolbar({
                             onClick={() => handleSelectType(elem.targetNode)}
                             aria-pressed={isActive}
                             title={elem.title}
-                            className={`flex items-center gap-1 min-h-8 px-2.5 py-1 rounded text-[11px] font-mono font-medium transition-colors ${
+                            className={`wd-press flex items-center gap-1 min-h-8 px-2.5 py-1 rounded-md text-[11px] font-mono font-medium ${
                                 isActive
-                                    ? "bg-[#25262a] text-[#60a5fa] border border-[#3e4044] shadow-sm font-semibold"
-                                    : "text-zinc-400 hover:text-zinc-100 hover:bg-[#212326]"
+                                    ? "bg-[#f4f4f5] text-[#09090b] border border-[#f4f4f5] shadow-sm font-semibold"
+                                    : "text-zinc-400 hover:text-zinc-100 hover:bg-[#1e2027]"
                             }`}
                         >
                             <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />

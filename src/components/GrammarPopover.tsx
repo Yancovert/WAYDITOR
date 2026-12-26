@@ -80,7 +80,7 @@ export const GrammarPopover = React.memo(function GrammarPopover({
             role="dialog"
             aria-label={`${meta.label} suggestion`}
             style={{ top: `${Math.round(top)}px`, left: `${Math.round(left)}px`, width: `${Math.round(cardW)}px` }}
-            className="no-print fixed z-[9000] rounded-xl bg-[#1a1c20] border border-[#343740] shadow-2xl p-2.5 text-xs text-zinc-200 select-none backdrop-blur-md"
+            className="wd-pop no-print fixed z-[9000] rounded-xl bg-[#14161a] border border-[#2a2d36] shadow-2xl shadow-black/80 p-2.5 text-xs text-zinc-200 select-none backdrop-blur-md"
         >
             <div className="flex items-center justify-between gap-2 mb-1.5">
                 <span className={`px-1.5 py-0.5 rounded border text-[10px] font-mono uppercase tracking-wider ${meta.chip}`}>

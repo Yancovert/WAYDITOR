@@ -88,7 +88,7 @@ export function UpdateBanner() {
         <div
             role="status"
             aria-live="polite"
-            className="no-print fixed bottom-10 right-3 z-50 max-w-xs w-[calc(100vw-1.5rem)] bg-[#1c1e22] border border-[#343842] rounded-xl shadow-2xl shadow-black/70 p-3 text-xs text-zinc-200"
+            className="wd-toast no-print fixed bottom-10 right-3 z-50 max-w-xs w-[calc(100vw-1.5rem)] bg-[#14161a] border border-[#2a2d36] rounded-xl shadow-2xl shadow-black/80 p-3 text-xs text-zinc-200"
         >
             <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">

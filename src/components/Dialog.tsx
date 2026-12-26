@@ -44,7 +44,7 @@ export function Dialog({
     if (!open) return null;
 
     return (
-        <div className={`fixed inset-0 z-50 flex items-center justify-center p-4 overflow-y-auto ${overlayClassName}`}>
+        <div className={`wd-backdrop fixed inset-0 z-50 flex items-center justify-center p-4 overflow-y-auto ${overlayClassName}`}>
             <div
                 ref={panelRef}
                 role={role}
@@ -53,7 +53,7 @@ export function Dialog({
                 aria-label={labelledBy ? undefined : label}
                 aria-describedby={describedBy}
                 tabIndex={-1}
-                className={`w-full max-w-[calc(100vw-2rem)] max-h-[calc(100dvh-2rem)] overflow-y-auto outline-none ${className}`}
+                className={`wd-modal w-full max-w-[calc(100vw-2rem)] max-h-[calc(100dvh-2rem)] overflow-y-auto outline-none ${className}`}
             >
                 {children}
             </div>
@@ -97,8 +97,8 @@ export function ConfirmDialog({
             labelledBy={titleId}
             describedBy={messageId}
             initialFocus={cancelRef}
-            overlayClassName="z-[40000] bg-black/70 backdrop-blur-xs"
-            className="max-w-sm bg-[#212326] border border-[#33353a] rounded-2xl shadow-2xl p-5 space-y-4 text-zinc-200"
+            overlayClassName="z-[40000] bg-black/75 backdrop-blur-xs"
+            className="max-w-sm bg-[#15161a] border border-[#2a2d36] rounded-xl shadow-2xl p-5 space-y-4 text-zinc-200"
         >
             <div className="flex items-start gap-3">
                 {destructive && (

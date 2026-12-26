@@ -106,7 +106,7 @@ export function AutocompleteMenu({
             role="listbox"
             aria-label={title || "Suggestions"}
             style={{ top: `${top}px`, left: `${left}px` }}
-            className="no-print fixed z-50 min-w-[190px] max-w-[260px] bg-[#1e1f23] border border-[#33353a] rounded-xl shadow-2xl shadow-black/80 overflow-hidden text-xs animate-in fade-in zoom-in-95 duration-75 select-none p-1"
+            className="wd-pop no-print fixed z-50 min-w-[190px] max-w-[260px] bg-[#14161a] border border-[#2a2d36] rounded-xl shadow-2xl shadow-black/80 overflow-hidden text-xs select-none p-1"
         >
             {title && (
                 <div

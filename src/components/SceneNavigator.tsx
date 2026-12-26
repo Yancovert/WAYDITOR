@@ -98,10 +98,10 @@ export function SceneNavigator({
                         setIsOpen(false);
                     }
                 }}
-                className="no-print fixed inset-y-0 left-0 z-50 w-full max-w-xs md:max-w-none md:static flex flex-col min-h-0 md:w-72 h-full bg-[#16171a] border-r border-[#33353a] text-xs select-none shrink-0 shadow-2xl md:shadow-none pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] md:pt-0 md:pb-0 animate-in slide-in-from-left duration-200"
+                className="wd-drawer-left no-print fixed inset-y-0 left-0 z-50 w-full max-w-xs md:max-w-none md:static flex flex-col min-h-0 md:w-72 h-full bg-[#111215] border-r border-[#24262d] text-xs select-none shrink-0 shadow-2xl md:shadow-none pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] md:pt-0 md:pb-0"
             >
                 {/* Header */}
-                <div className="shrink-0 flex items-center justify-between px-4 py-3 border-b border-[#33353a] bg-[#16171a]">
+                <div className="shrink-0 flex items-center justify-between px-4 py-3 border-b border-[#24262d] bg-[#111215]">
                     <h2
                         id="scene-navigator-title"
                         className="flex items-center gap-2 font-medium text-zinc-200 uppercase tracking-wider text-xs"
