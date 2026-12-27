@@ -64,35 +64,34 @@ export const MobileFormatRail = React.memo(function MobileFormatRail({
                 : "text-zinc-300 hover:text-white active:bg-[#2a2d33]"
         }`;
 
+    const railBandStyle: React.CSSProperties = {
+        top: "calc(env(safe-area-inset-top, 0px) + 5.75rem)",
+        bottom: "calc(var(--vv-bottom, 0px) + env(safe-area-inset-bottom, 0px) + 5.75rem)"
+    };
+
     if (collapsed) {
         return (
-            <button
-                type="button"
-                aria-label="Show formatting bar"
-                onPointerDown={keepFocus}
-                onMouseDown={keepFocus}
-                onClick={() => setCollapsed(false)}
-                style={{
-                    bottom: "calc(50% + var(--vv-bottom, 0px) * 0.5)",
-                    transform: "translateY(50%)"
-                }}
-                className="wd-press no-print md:hidden fixed right-1 z-40 flex items-center justify-center w-6 h-12 rounded-l-lg bg-[#111215]/94 border border-r-0 border-[#24262d] text-zinc-400 hover:text-zinc-100 shadow-lg backdrop-blur-md select-none"
-            >
-                <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
-            </button>
+            <div style={railBandStyle} className="no-print md:hidden fixed right-1 z-40 flex items-center pointer-events-none select-none">
+                <button
+                    type="button"
+                    aria-label="Show formatting bar"
+                    onPointerDown={keepFocus}
+                    onMouseDown={keepFocus}
+                    onClick={() => setCollapsed(false)}
+                    className="wd-press pointer-events-auto flex items-center justify-center w-6 h-12 rounded-l-lg bg-[#111215]/94 border border-r-0 border-[#24262d] text-zinc-400 hover:text-zinc-100 shadow-lg backdrop-blur-md"
+                >
+                    <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+            </div>
         );
     }
 
     return (
-        <aside
-            aria-label="Mobile text formatting bar"
-            style={{
-                bottom: "calc(50% + var(--vv-bottom, 0px) * 0.5)",
-                transform: "translateY(50%)",
-                maxHeight: "calc(100dvh - var(--vv-bottom, 0px) - 11rem)"
-            }}
-            className="wd-pop no-print md:hidden fixed right-1.5 z-40 flex flex-col items-center gap-0.5 p-1 rounded-xl bg-[#111215]/95 border border-[#24262d] shadow-2xl backdrop-blur-md overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden select-none"
-        >
+        <div style={railBandStyle} className="no-print md:hidden fixed right-1.5 z-40 flex items-center pointer-events-none select-none">
+            <aside
+                aria-label="Mobile text formatting bar"
+                className="wd-pop pointer-events-auto max-h-full flex flex-col items-center gap-0.5 p-1 rounded-xl bg-[#111215]/95 border border-[#24262d] shadow-2xl backdrop-blur-md overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            >
             <button
                 type="button"
                 aria-label="Hide formatting bar"
@@ -238,6 +237,7 @@ export const MobileFormatRail = React.memo(function MobileFormatRail({
             >
                 <RemoveFormatting className="w-3.5 h-3.5" aria-hidden="true" />
             </button>
-        </aside>
+            </aside>
+        </div>
     );
 });
