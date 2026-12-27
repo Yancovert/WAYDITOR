@@ -731,58 +731,65 @@
     }
 }
 
+/* use individual translate/scale properties with backwards fill so inline centering transforms are never clobbered */
 @keyframes wd-modal-in {
     from {
         opacity: 0;
-        transform: translateY(8px) scale(0.98);
+        translate: 0 8px;
+        scale: 0.98;
     }
     to {
         opacity: 1;
-        transform: translateY(0) scale(1);
+        translate: 0 0;
+        scale: 1;
     }
 }
 
 @keyframes wd-pop-in {
     from {
         opacity: 0;
-        transform: translateY(4px) scale(0.985);
+        translate: 0 4px;
+        scale: 0.985;
     }
     to {
         opacity: 1;
-        transform: translateY(0) scale(1);
+        translate: 0 0;
+        scale: 1;
     }
 }
 
 @keyframes wd-drawer-left-in {
     from {
         opacity: 0.4;
-        transform: translateX(-18px);
+        translate: -18px 0;
     }
     to {
         opacity: 1;
-        transform: translateX(0);
+        translate: 0 0;
     }
 }
 
 @keyframes wd-drawer-right-in {
     from {
         opacity: 0.4;
-        transform: translateX(18px);
+        translate: 18px 0;
     }
     to {
         opacity: 1;
-        transform: translateX(0);
+        translate: 0 0;
     }
 }
 
 @keyframes wd-toast-in {
     from {
         opacity: 0;
-        transform: translateY(10px) scale(0.98);
+        translate: 0 10px;
+        scale: 0.98;
     }
     to {
         opacity: 1;
-        transform: translateY(0) scale(1);
+        translate: 0 0;
+        scale: 1;
     }
 }
 
@@ -797,32 +804,27 @@
 }
 
 .wd-backdrop {
-    animation: wd-backdrop-in 140ms var(--wd-ease) both;
+    animation: wd-backdrop-in 140ms var(--wd-ease) backwards;
 }
 
 .wd-modal {
-    animation: wd-modal-in 175ms var(--wd-ease) both;
-    will-change: transform, opacity;
+    animation: wd-modal-in 175ms var(--wd-ease) backwards;
 }
 
 .wd-pop {
-    animation: wd-pop-in 130ms var(--wd-ease) both;
-    will-change: transform, opacity;
+    animation: wd-pop-in 130ms var(--wd-ease) backwards;
 }
 
 .wd-drawer-left {
-    animation: wd-drawer-left-in 185ms var(--wd-ease) both;
-    will-change: transform, opacity;
+    animation: wd-drawer-left-in 185ms var(--wd-ease) backwards;
 }
 
 .wd-drawer-right {
-    animation: wd-drawer-right-in 185ms var(--wd-ease) both;
-    will-change: transform, opacity;
+    animation: wd-drawer-right-in 185ms var(--wd-ease) backwards;
 }
 
 .wd-toast {
-    animation: wd-toast-in 180ms var(--wd-ease) both;
-    will-change: transform, opacity;
+    animation: wd-toast-in 180ms var(--wd-ease) backwards;
 }
 
 .wd-press {
