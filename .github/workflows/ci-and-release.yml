@@ -23,18 +23,6 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
-      - name: Notify Discord on failure
-        if: failure()
-        env:
-          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
-        run: |
-          node scripts/notify.mjs "WAYDITOR CI failed" fail "Branch: ${{ github.ref_name }} | Commit: ${{ github.sha }}"
-      - name: Notify Discord on pass
-        if: success() && github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/')
-        env:
-          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
-        run: |
-          node scripts/notify.mjs "WAYDITOR checks passed" ok "typecheck, tests, build, server check green | ${{ github.ref_name }} (${{ github.sha }})"
 
   release-linux:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -220,23 +208,3 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: releases/*
-      - name: Notify Discord release
-        env:
-          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
-        run: |
-          node scripts/notify.mjs "WAYDITOR release ${{ github.ref_name }}" ok "Linux client, Windows x64 installer (unsigned NSIS), Android arm64 APK (debug-signed), and server tarball published on GitHub Releases."
-
-  notify-release-fail:
-    if: failure() && startsWith(github.ref, 'refs/tags/v')
-    needs: [release-linux, release-windows, release-android, publish-release]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-      - name: Notify Discord on release failure
-        env:
-          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
-        run: |
-          node scripts/notify.mjs "WAYDITOR release failed" fail "Tag: ${{ github.ref_name }} | Commit: ${{ github.sha }}"
