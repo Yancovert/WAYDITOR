@@ -31,19 +31,11 @@ function buildSceneNumberDecorations(doc: PmNode): DecorationSet {
             ? String(explicit).trim()
             : String(counter);
 
-        const widget = Decoration.widget(
-            pos + 1,
-            () => {
-                const span = document.createElement("span");
-                span.className = "screenplay-scene-number";
-                span.setAttribute("aria-hidden", "true");
-                span.setAttribute("contenteditable", "false");
-                span.textContent = label;
-                return span;
-            },
-            { side: -1, key: `scene-num-${pos}-${label}`, ignoreSelection: true }
-        );
-        decorations.push(widget);
+        // use a node attr + css ::before instead of a contenteditable="false" span so selection/copy across headings stays pure text
+        const decoration = Decoration.node(pos, pos + node.nodeSize, {
+            "data-scene-number-label": label
+        });
+        decorations.push(decoration);
         return false;
     });
 
