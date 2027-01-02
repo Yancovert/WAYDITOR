@@ -1,21 +1,52 @@
+import type { Update } from "@tauri-apps/plugin-updater";
+
 export interface UpdateInfo {
     version: string;
     currentVersion: string;
     notes: string;
     kind: "desktop" | "android";
     url?: string;
+    assetName?: string;
+    sha256Url?: string;
 }
 
 export interface DownloadProgress {
     downloaded: number;
     total?: number;
+    stage?: "checksum" | "downloading" | "verifying" | "installing" | "permission";
+    message?: string;
+}
+
+interface AndroidUpdaterEvent {
+    event: "checksum" | "downloading" | "verifying" | "installing" | "permission" | "error";
+    downloaded?: number;
+    total?: number;
+    message?: string;
+}
+
+interface AndroidUpdaterBridge {
+    isAvailable?: () => boolean;
+    startUpdate: (apkUrl: string, sha256Url: string, assetName: string) => void;
+}
+
+declare global {
+    interface Window {
+        WayditorAndroidUpdater?: AndroidUpdaterBridge;
+        __wayditorAndroidUpdateEvent?: (evt: AndroidUpdaterEvent) => void;
+    }
 }
 
 const GITHUB_LATEST_URL = "https://api.github.com/repos/Yancovert/WAYDITOR/releases/latest";
 export const CURRENT_VERSION = process.env.NEXT_PUBLIC_APP_VERSION || "0.0.0";
 export const CHECK_UPDATES_EVENT = "wayditor:check-updates";
 
-let pendingDesktopUpdate: import("@tauri-apps/plugin-updater").Update | null = null;
+let pendingDesktopUpdate: Update | null = null;
+
+export function formatUpdaterError(err: unknown, fallback: string): string {
+    if (err instanceof Error && err.message.trim()) return err.message.trim();
+    if (typeof err === "string" && err.trim()) return err.trim();
+    return fallback;
+}
 
 function parseSemver(raw: string): [number, number, number] | null {
     const clean = raw.trim().replace(/^v/i, "").split("-")[0]?.split("+")[0];
@@ -44,12 +75,61 @@ export function detectUpdaterPlatform(): "desktop" | "android" | "web" {
     return "desktop";
 }
 
+export function hasNativeAndroidUpdater(): boolean {
+    if (typeof window === "undefined") return false;
+    const bridge = window.WayditorAndroidUpdater;
+    if (!bridge || typeof bridge.startUpdate !== "function") return false;
+    return typeof bridge.isAvailable === "function" ? bridge.isAvailable() : true;
+}
+
+export function canInstallAndroidInApp(update: UpdateInfo | null): boolean {
+    if (!update || update.kind !== "android") return false;
+    return hasNativeAndroidUpdater() && Boolean(update.url && update.sha256Url && update.assetName);
+}
+
+export function pickApkAsset(
+    assets: ReadonlyArray<{ name?: string; browser_download_url?: string }> | undefined
+): { name: string; url: string } | undefined {
+    if (!Array.isArray(assets)) return undefined;
+    const apk = assets.find(
+        (a) =>
+            typeof a.name === "string" &&
+            a.name.toLowerCase().endsWith(".apk") &&
+            typeof a.browser_download_url === "string"
+    );
+    if (!apk?.name || !apk.browser_download_url) return undefined;
+    return { name: apk.name, url: apk.browser_download_url };
+}
+
 export function pickApkAssetUrl(
     assets: ReadonlyArray<{ name?: string; browser_download_url?: string }> | undefined
 ): string | undefined {
+    return pickApkAsset(assets)?.url;
+}
+
+export function pickSha256SumsUrl(
+    assets: ReadonlyArray<{ name?: string; browser_download_url?: string }> | undefined
+): string | undefined {
     if (!Array.isArray(assets)) return undefined;
-    const apk = assets.find((a) => typeof a.name === "string" && a.name.toLowerCase().endsWith(".apk") && typeof a.browser_download_url === "string");
-    return apk?.browser_download_url;
+    const sums = assets.find(
+        (a) =>
+            typeof a.name === "string" &&
+            a.name.trim() === "SHA256SUMS.txt" &&
+            typeof a.browser_download_url === "string"
+    );
+    return sums?.browser_download_url;
+}
+
+export function parseSha256ForAsset(sumsText: string, assetName: string): string | undefined {
+    const target = assetName.trim();
+    if (!target) return undefined;
+    for (const rawLine of sumsText.split(/\r?\n/)) {
+        const match = rawLine.trim().match(/^([0-9a-fA-F]{64})\s+\*?(.+)$/);
+        if (match && match[2] === target) {
+            return match[1]!.toLowerCase();
+        }
+    }
+    return undefined;
 }
 
 export async function checkForUpdates(): Promise<UpdateInfo | null> {
@@ -87,14 +167,85 @@ export async function checkForUpdates(): Promise<UpdateInfo | null> {
     };
     const tag = String(data.tag_name || "");
     if (!isNewerVersion(tag, CURRENT_VERSION)) return null;
-    const apkUrl = pickApkAssetUrl(data.assets) || data.html_url;
+    const apk = pickApkAsset(data.assets);
+    const sha256Url = pickSha256SumsUrl(data.assets);
+    const url = apk?.url || data.html_url;
     return {
         version: tag.replace(/^v/i, ""),
         currentVersion: CURRENT_VERSION,
         notes: data.body || "",
         kind: "android",
-        ...(apkUrl ? { url: apkUrl } : {})
+        ...(url ? { url } : {}),
+        ...(apk?.name ? { assetName: apk.name } : {}),
+        ...(sha256Url ? { sha256Url } : {})
     };
+}
+
+export async function installAndroidUpdate(
+    update: UpdateInfo,
+    onProgress?: (progress: DownloadProgress) => void
+): Promise<"installing" | "permission"> {
+    const bridge = typeof window !== "undefined" ? window.WayditorAndroidUpdater : undefined;
+    if (!bridge || typeof bridge.startUpdate !== "function") {
+        throw new Error("In-app Android updater is unavailable in this build.");
+    }
+    if (!update.url || !update.sha256Url || !update.assetName) {
+        throw new Error("Release is missing APK or SHA256SUMS.txt asset.");
+    }
+    const apkUrl = update.url;
+    const sha256Url = update.sha256Url;
+    const assetName = update.assetName;
+
+    return new Promise((resolve, reject) => {
+        let settled = false;
+        const finish = (cb: () => void) => {
+            if (settled) return;
+            settled = true;
+            delete window.__wayditorAndroidUpdateEvent;
+            cb();
+        };
+
+        window.__wayditorAndroidUpdateEvent = (evt) => {
+            if (!evt || typeof evt.event !== "string") return;
+            const downloaded = typeof evt.downloaded === "number" && evt.downloaded >= 0 ? evt.downloaded : 0;
+            const total = typeof evt.total === "number" && evt.total > 0 ? evt.total : undefined;
+            const message = typeof evt.message === "string" ? evt.message : "";
+
+            if (evt.event === "checksum" || evt.event === "downloading" || evt.event === "verifying") {
+                onProgress?.({
+                    downloaded,
+                    ...(total !== undefined ? { total } : {}),
+                    stage: evt.event,
+                    ...(message ? { message } : {})
+                });
+                return;
+            }
+            if (evt.event === "permission") {
+                onProgress?.({ downloaded, stage: "permission", ...(message ? { message } : {}) });
+                finish(() => resolve("permission"));
+                return;
+            }
+            if (evt.event === "installing") {
+                onProgress?.({
+                    downloaded,
+                    ...(total !== undefined ? { total } : {}),
+                    stage: "installing",
+                    ...(message ? { message } : {})
+                });
+                finish(() => resolve("installing"));
+                return;
+            }
+            if (evt.event === "error") {
+                finish(() => reject(new Error(message || "Android update failed.")));
+            }
+        };
+
+        try {
+            bridge.startUpdate(apkUrl, sha256Url, assetName);
+        } catch (err) {
+            finish(() => reject(new Error(formatUpdaterError(err, "Could not start Android update."))));
+        }
+    });
 }
 
 export async function installDesktopUpdate(onProgress?: (progress: DownloadProgress) => void): Promise<void> {

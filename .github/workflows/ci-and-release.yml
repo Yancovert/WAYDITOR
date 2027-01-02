@@ -19,7 +19,7 @@ jobs:
           node-version: "22"
           cache: npm
       - run: npm ci
-      - run: for f in server/*.mjs scripts/patch-android-insets.mjs; do node --check "$f"; done
+      - run: for f in server/*.mjs scripts/patch-android-insets.mjs scripts/patch-android-updater.mjs; do node --check "$f"; done
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
@@ -158,6 +158,7 @@ jobs:
             sed -i 's|<application|<uses-permission android:name="android.permission.INTERNET" />\n    <application|' "$MANIFEST"
           fi
           node scripts/patch-android-insets.mjs
+          node scripts/patch-android-updater.mjs
           cp -r src-tauri/icons/android/* src-tauri/gen/android/app/src/main/res/
       - name: Build Android APK
         run: |

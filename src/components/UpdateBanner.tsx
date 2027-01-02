@@ -4,8 +4,11 @@ import React, { useCallback, useEffect, useState } from "react";
 import { Download, ExternalLink, RefreshCw, X } from "lucide-react";
 import {
     CHECK_UPDATES_EVENT,
+    canInstallAndroidInApp,
     checkForUpdates,
     detectUpdaterPlatform,
+    formatUpdaterError,
+    installAndroidUpdate,
     installDesktopUpdate,
     type UpdateInfo
 } from "@/lib/updater";
@@ -13,6 +16,7 @@ import {
 export function UpdateBanner() {
     const [update, setUpdate] = useState<UpdateInfo | null>(null);
     const [status, setStatus] = useState<"idle" | "checking" | "downloading" | "uptodate" | "error">("idle");
+    const [stageLabel, setStageLabel] = useState<string>("");
     const [progressPct, setProgressPct] = useState<number | null>(null);
     const [message, setMessage] = useState<string>("");
     const [dismissed, setDismissed] = useState(false);
@@ -23,6 +27,7 @@ export function UpdateBanner() {
         if (manual) {
             setStatus("checking");
             setMessage("");
+            setStageLabel("");
             setDismissed(false);
         }
         try {
@@ -40,7 +45,7 @@ export function UpdateBanner() {
         } catch (err) {
             if (manual) {
                 setStatus("error");
-                setMessage(err instanceof Error ? err.message : "Could not check for updates.");
+                setMessage(formatUpdaterError(err, "Could not check for updates."));
                 window.setTimeout(() => setStatus((s) => (s === "error" ? "idle" : s)), 4500);
             }
         }
@@ -62,27 +67,75 @@ export function UpdateBanner() {
     }, [runCheck]);
 
     const handleInstall = async () => {
-        if (!update || update.kind !== "desktop") return;
+        if (!update) return;
+        const isAndroidInApp = canInstallAndroidInApp(update);
+        if (update.kind !== "desktop" && !isAndroidInApp) return;
+
         setStatus("downloading");
-        setProgressPct(0);
+        setProgressPct(update.kind === "desktop" ? 0 : null);
+        setStageLabel(update.kind === "desktop" ? "Downloading..." : "Checking checksum...");
         setMessage("");
         try {
-            await installDesktopUpdate(({ downloaded, total }) => {
-                if (total && total > 0) {
-                    setProgressPct(Math.min(100, Math.round((downloaded / total) * 100)));
-                } else {
+            if (update.kind === "desktop") {
+                await installDesktopUpdate(({ downloaded, total }) => {
+                    if (total && total > 0) {
+                        const pct = Math.min(100, Math.round((downloaded / total) * 100));
+                        setProgressPct(pct);
+                        setStageLabel(`Downloading ${pct}%`);
+                    } else {
+                        setProgressPct(null);
+                        setStageLabel("Installing...");
+                    }
+                });
+                return;
+            }
+
+            const outcome = await installAndroidUpdate(update, (progress) => {
+                if (progress.stage === "checksum") {
                     setProgressPct(null);
+                    setStageLabel("Checking checksum...");
+                } else if (progress.stage === "verifying") {
+                    setProgressPct(100);
+                    setStageLabel("Verifying...");
+                } else if (progress.stage === "downloading") {
+                    if (progress.total && progress.total > 0) {
+                        const pct = Math.min(100, Math.round((progress.downloaded / progress.total) * 100));
+                        setProgressPct(pct);
+                        setStageLabel(`Downloading ${pct}%`);
+                    } else {
+                        setProgressPct(null);
+                        setStageLabel("Downloading...");
+                    }
+                } else if (progress.stage === "installing") {
+                    setProgressPct(100);
+                    setStageLabel("Opening installer...");
+                }
+                if (progress.message && (progress.stage === "permission" || progress.stage === "installing")) {
+                    setMessage(progress.message);
                 }
             });
+
+            setStatus("idle");
+            setStageLabel("");
+            setProgressPct(null);
+            if (outcome === "permission") {
+                setMessage("Allow installing apps from WAYDITOR in Settings, then tap Update again.");
+            } else {
+                setMessage("Installer opened. Confirm to finish updating.");
+            }
         } catch (err) {
             setStatus("error");
-            setMessage(err instanceof Error ? err.message : "Update install failed.");
+            setStageLabel("");
+            setProgressPct(null);
+            setMessage(formatUpdaterError(err, "Update install failed."));
         }
     };
 
     if (dismissed) return null;
     const showToast = Boolean(update) || status === "checking" || status === "uptodate" || status === "error";
     if (!showToast) return null;
+
+    const canInAppInstall = Boolean(update && (update.kind === "desktop" || canInstallAndroidInApp(update)));
 
     return (
         <div
@@ -123,9 +176,18 @@ export function UpdateBanner() {
                 </button>
             </div>
 
+            {update && status === "downloading" && (
+                <div className="mt-2 h-1.5 w-full rounded-full bg-[#2a2d36] overflow-hidden" aria-hidden="true">
+                    <div
+                        className="h-full bg-[#2563eb] transition-all duration-150"
+                        style={{ width: `${progressPct !== null ? progressPct : 100}%`, opacity: progressPct !== null ? 1 : 0.45 }}
+                    />
+                </div>
+            )}
+
             {update && (
                 <div className="mt-2.5 flex items-center gap-2">
-                    {update.kind === "desktop" ? (
+                    {canInAppInstall ? (
                         <button
                             type="button"
                             disabled={status === "downloading"}
@@ -135,12 +197,12 @@ export function UpdateBanner() {
                             {status === "downloading" ? (
                                 <>
                                     <RefreshCw className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-                                    <span>{progressPct !== null ? `Downloading ${progressPct}%` : "Installing..."}</span>
+                                    <span>{stageLabel || (progressPct !== null ? `Downloading ${progressPct}%` : "Installing...")}</span>
                                 </>
                             ) : (
                                 <>
                                     <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                                    <span>Update & Restart</span>
+                                    <span>{update.kind === "desktop" ? "Update & Restart" : "Update"}</span>
                                 </>
                             )}
                         </button>
@@ -166,8 +228,10 @@ export function UpdateBanner() {
                 </div>
             )}
 
-            {update && status === "error" && message && (
-                <div className="mt-2 text-[11px] text-rose-300">{message}</div>
+            {update && message && status !== "downloading" && (
+                <div className={`mt-2 text-[11px] ${status === "error" ? "text-rose-300" : "text-zinc-300"}`}>
+                    {message}
+                </div>
             )}
         </div>
     );
