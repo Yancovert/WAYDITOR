@@ -1,0 +1,63 @@
+name: Dependabot Bot
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  dependabot:
+    if: github.actor == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fetch Dependabot metadata
+        id: meta
+        uses: dependabot/fetch-metadata@v2
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Notify Discord of Dependabot PR
+        if: github.event.action == 'opened'
+        env:
+          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          UPDATE_TYPE: ${{ steps.meta.outputs.update-type }}
+        run: |
+          if [ -z "$DISCORD_WEBHOOK" ]; then
+            echo "DISCORD_WEBHOOK not set; skipping"
+            exit 0
+          fi
+          node -e '
+            const url = new URL(process.env.DISCORD_WEBHOOK);
+            url.searchParams.set("with_components", "true");
+            const isMajor = process.env.UPDATE_TYPE === "version-update:semver-major";
+            const label = process.env.UPDATE_TYPE || "unknown";
+            const text = `**Dependabot PR #${process.env.PR_NUMBER}**\n${process.env.PR_TITLE} (${label})\n${process.env.PR_URL}`;
+            fetch(url, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                flags: 32768,
+                components: [{ type: 17, accent_color: isMajor ? 0xd97706 : 0x2f6fd6, components: [{ type: 10, content: text }] }]
+              })
+            }).then(async (r) => {
+              if (!r.ok) {
+                console.error("webhook failed:", r.status, (await r.text()).slice(0, 200));
+                process.exit(1);
+              }
+            });
+          '
+
+      - name: Enable auto-merge for patch and minor updates
+        if: steps.meta.outputs.update-type == 'version-update:semver-patch' || steps.meta.outputs.update-type == 'version-update:semver-minor'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+        run: |
+          gh pr review --approve "$PR_URL"
+          gh pr merge --auto --squash "$PR_URL"

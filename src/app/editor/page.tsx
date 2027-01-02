@@ -18,6 +18,7 @@ import { HardBreakLeafText } from "@/editor/extensions/HardBreakLeafText";
 import { ScreenplayTypingEnhancements, ScreenplayItalic } from "@/editor/extensions/ScreenplayTypingEnhancements";
 import { AutoParentheses } from "@/editor/extensions/autoParentheses";
 import { SceneNumbers } from "@/editor/extensions/SceneNumbers";
+import { ActiveBlock } from "@/editor/extensions/activeBlock";
 import {
     buildScriptIndex,
     collectScriptBlocks,
@@ -89,6 +90,7 @@ import {
 import { ScriptApiClient, subscribeToScriptEvents } from "@/lib/ScriptApiClient";
 import { NotesDrawer } from "@/components/NotesDrawer";
 import { loadPrefs, savePrefs, getFontCss, DEFAULT_PREFS, type EditorPrefs } from "@/lib/prefs";
+import { loadScriptViewState, saveScriptViewState, resolveResumeCursorPos } from "@/lib/viewState";
 import type { ScreenplayEventDto, ScreenplayVersionDto } from "@/contracts/screenplay";
 
 function toClientVersionSnapshot(dto: ScreenplayVersionDto): VersionSnapshot {
@@ -147,8 +149,10 @@ function ScreenplayEditorContent() {
         const mq = window.matchMedia("(max-width: 767px)");
         if (mq.matches) {
             setIsNavOpen(false);
-            // phones read cleanly in continuous reflow view; users can still toggle page view from the toolbar
-            setIsPageView(false);
+            // phones default to continuous reflow view unless this script already saved its own mode
+            if (loadScriptViewState(scriptId)?.isPageView === undefined) {
+                setIsPageView(false);
+            }
         }
         const onChange = (e: MediaQueryListEvent) => {
             if (e.matches) {
@@ -157,7 +161,7 @@ function ScreenplayEditorContent() {
         };
         mq.addEventListener("change", onChange);
         return () => mq.removeEventListener("change", onChange);
-    }, []);
+    }, [scriptId]);
     const [isStashOpen, setIsStashOpen] = useState(false);
     const [isHistoryOpen, setIsHistoryOpen] = useState(false);
     const [isNotesOpen, setIsNotesOpen] = useState(false);
@@ -371,6 +375,19 @@ function ScreenplayEditorContent() {
 
     const isHydratedRef = useRef(false);
     const loadedScriptIdRef = useRef<string | null>(null);
+    const hasRestoredViewRef = useRef(false);
+    const viewSaveTimerRef = useRef<number | null>(null);
+    const lastScrollTopRef = useRef(0);
+    const isPageViewRef = useRef(isPageView);
+    const layoutModeRef = useRef(layoutMode);
+    const scheduleSaveViewStateRef = useRef<(delayMs?: number) => void>(() => {});
+    const flushViewStateRef = useRef<() => void>(() => {});
+    useEffect(() => {
+        isPageViewRef.current = isPageView;
+    }, [isPageView]);
+    useEffect(() => {
+        layoutModeRef.current = layoutMode;
+    }, [layoutMode]);
 
     const initialContent = useMemo(() => {
         if (typeof window === "undefined") return DEFAULT_SCRIPT_CONTENT;
@@ -422,6 +439,7 @@ function ScreenplayEditorContent() {
             ScreenplayTypingEnhancements,
             AutoParentheses,
             SceneNumbers,
+            ActiveBlock,
             ScreenplayPagination,
             ScreenplayKeymap,
             GrammarCheck.configure({
@@ -650,6 +668,7 @@ function ScreenplayEditorContent() {
                 setCurrentPage(pStorage.currentPage || 1);
             }
             updateActiveBlockRef.current(ed);
+            scheduleSaveViewStateRef.current(400);
         }
     });
 
@@ -953,7 +972,7 @@ function ScreenplayEditorContent() {
             rafId = requestAnimationFrame(() => {
                 rafId = null;
                 const scroller = scrollRef.current;
-                if (!scroller || !editor.isFocused || isComposingRef.current || !editor.state.selection.empty) return;
+                if (!scroller || !editor.isFocused || isComposingRef.current || !editor.state.selection.empty || !hasRestoredViewRef.current) return;
                 try {
                     const coords = editor.view.coordsAtPos(editor.state.selection.head);
                     const rect = scroller.getBoundingClientRect();
@@ -1574,6 +1593,8 @@ function ScreenplayEditorContent() {
 
             setActiveNodeInfo((prev) => (prev && prev.pos === pos && prev.nodeType === nodeType ? prev : { pos, nodeType }));
 
+            if (!selection.empty) return;
+
             try {
                 // resolve dom element via domAtPos since standard block nodes lack NodeView instances
                 const nodeDom = ed.view.nodeDOM(pos);
@@ -1584,11 +1605,6 @@ function ScreenplayEditorContent() {
                 ) as HTMLElement | null;
 
                 if (blockDom) {
-                    document.querySelectorAll(".is-active-block").forEach((el) => {
-                        if (el !== blockDom) el.classList.remove("is-active-block");
-                    });
-                    blockDom.classList.add("is-active-block");
-
                     const coords = calculateGutterCoords(blockDom);
                     if (coords) {
                         setGutterPos((prev) =>
@@ -1622,6 +1638,8 @@ function ScreenplayEditorContent() {
 
     const handleEditorMouseMove = useCallback(
         (e: React.MouseEvent) => {
+            // avoid re-rendering gutter handle mid-drag while selecting text
+            if (e.buttons !== 0) return;
             const target = (e.target as HTMLElement).closest(".screenplay-element") as HTMLElement | null;
             if (!target || !editor) return;
             if (hoverRafRef.current !== null) cancelAnimationFrame(hoverRafRef.current);
@@ -1761,6 +1779,7 @@ function ScreenplayEditorContent() {
         if (!editor) return;
 
         let isCancelled = false;
+        hasRestoredViewRef.current = false;
 
         async function initScript() {
             try {
@@ -1870,10 +1889,49 @@ function ScreenplayEditorContent() {
 
                     isHydratedRef.current = true;
                     analyzeScript(editor);
+
+                    const savedView = loadScriptViewState(targetScriptId);
+                    if (savedView && editor && !editor.isDestroyed) {
+                        if (typeof savedView.isPageView === "boolean") {
+                            isPageViewRef.current = savedView.isPageView;
+                            setIsPageView(savedView.isPageView);
+                            const pStorage = (editor.storage as any).screenplayPagination;
+                            if (pStorage && pStorage.isPageView !== savedView.isPageView) {
+                                pStorage.isPageView = savedView.isPageView;
+                                editor.view.dispatch(editor.state.tr.setMeta("screenplayLayoutChanged", true).setMeta("addToHistory", false));
+                            }
+                        }
+                        const targetPos = resolveResumeCursorPos(editor.state.doc, savedView);
+                        try {
+                            const sel = Selection.near(editor.state.doc.resolve(targetPos));
+                            editor.view.dispatch(editor.state.tr.setSelection(sel).setMeta("addToHistory", false));
+                        } catch {}
+
+                        const targetScroll = savedView.scrollTop;
+                        // wait two frames so page view toggle and pagination minHeight lay out before restoring scrollTop
+                        requestAnimationFrame(() => {
+                            if (isCancelled || editor.isDestroyed) return;
+                            requestAnimationFrame(() => {
+                                if (isCancelled || editor.isDestroyed) return;
+                                const scroller = scrollRef.current;
+                                if (scroller && targetScroll > 0) {
+                                    const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+                                    scroller.scrollTop = Math.min(targetScroll, maxScroll);
+                                    lastScrollTopRef.current = scroller.scrollTop;
+                                } else if (scroller && targetPos > 1 && targetScroll === 0) {
+                                    lastScrollTopRef.current = 0;
+                                }
+                                hasRestoredViewRef.current = true;
+                            });
+                        });
+                    } else {
+                        hasRestoredViewRef.current = true;
+                    }
                 }
             } catch (err) {
                 console.error("Initialization error", err);
                 isHydratedRef.current = true;
+                hasRestoredViewRef.current = true;
             }
         }
 
@@ -1985,11 +2043,55 @@ function ScreenplayEditorContent() {
         pStorage.paperSize = paper;
         editor.view.dispatch(editor.state.tr.setMeta("screenplayLayoutChanged", true));
         analyzeScriptRef.current(editor);
+        scheduleSaveViewStateRef.current(150);
     }, [editor, isPageView, prefs.paperSize]);
+
+    const flushViewState = useCallback(() => {
+        const ed = editorRef.current;
+        if (!ed || ed.isDestroyed || !isHydratedRef.current || !hasRestoredViewRef.current) return;
+        if (viewSaveTimerRef.current !== null) {
+            window.clearTimeout(viewSaveTimerRef.current);
+            viewSaveTimerRef.current = null;
+        }
+        const inScriptCanvas = layoutModeRef.current === "script" || layoutModeRef.current === "split";
+        if (inScriptCanvas && scrollRef.current) {
+            lastScrollTopRef.current = scrollRef.current.scrollTop;
+        }
+        const { $from, head } = ed.state.selection;
+        saveScriptViewState(scriptIdRef.current, {
+            scrollTop: lastScrollTopRef.current,
+            isPageView: isPageViewRef.current,
+            cursorPos: head,
+            blockIndex: $from.depth >= 1 ? $from.index(0) : 0,
+            blockOffset: $from.depth >= 1 ? $from.parentOffset : 0,
+            updatedAt: Date.now()
+        });
+    }, []);
+
+    const scheduleSaveViewState = useCallback(
+        (delayMs = 250) => {
+            if (!isHydratedRef.current || !hasRestoredViewRef.current) return;
+            if (layoutModeRef.current === "script" || layoutModeRef.current === "split") {
+                if (scrollRef.current) lastScrollTopRef.current = scrollRef.current.scrollTop;
+            }
+            if (viewSaveTimerRef.current !== null) window.clearTimeout(viewSaveTimerRef.current);
+            viewSaveTimerRef.current = window.setTimeout(() => {
+                viewSaveTimerRef.current = null;
+                flushViewState();
+            }, delayMs);
+        },
+        [flushViewState]
+    );
+
+    useEffect(() => {
+        flushViewStateRef.current = flushViewState;
+        scheduleSaveViewStateRef.current = scheduleSaveViewState;
+    }, [flushViewState, scheduleSaveViewState]);
 
     // flush pending debounced local/remote saves before backgrounding or closing
     useEffect(() => {
         const flushPending = () => {
+            flushViewStateRef.current();
             const ed = editorRef.current;
             if (!ed || ed.isDestroyed || isReadOnlyRef.current || !isHydratedRef.current) return;
             const hadPending = debouncedPersistRef.current !== null || debouncedSaveRef.current !== null || dirtyRef.current;
@@ -2387,6 +2489,7 @@ function ScreenplayEditorContent() {
                                     setIsContextMenuOpen(true);
                                 }}
                                 onScroll={() => {
+                                    scheduleSaveViewStateRef.current(250);
                                     // skip synthetic scroll events on touch so Android/iOS selection handles stay anchored
                                     if (window.matchMedia("(pointer: coarse)").matches) return;
                                     window.dispatchEvent(new Event("scroll"));
@@ -2673,6 +2776,7 @@ function ScreenplayEditorContent() {
                                 setIsContextMenuOpen(true);
                             }}
                             onScroll={() => {
+                                scheduleSaveViewStateRef.current(250);
                                 // skip synthetic scroll events on touch so Android/iOS selection handles stay anchored
                                 if (window.matchMedia("(pointer: coarse)").matches) return;
                                 window.dispatchEvent(new Event("scroll"));

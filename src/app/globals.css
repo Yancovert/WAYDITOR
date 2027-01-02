@@ -272,7 +272,7 @@
         margin-left: min(var(--margin-transition-left, 4in), 30%);
     }
 
-    .screenplay-continuous-mode .screenplay-scene-number {
+    .screenplay-continuous-mode .screenplay-element.scene-heading[data-scene-number-label]::before {
         left: -1.4rem;
     }
 }
@@ -371,8 +371,9 @@
     text-align: var(--margin-sceneheading-align, left);
 }
 
-/* rendered by SceneNumbers decoration plugin so empty/bare headings never show ghost numbers */
-.screenplay-scene-number {
+/* rendered via css ::before from SceneNumbers node attr so no uneditable span breaks selection/copy */
+.screenplay-element.scene-heading[data-scene-number-label]::before {
+    content: attr(data-scene-number-label);
     position: absolute;
     left: -2.8rem;
     top: 0;
@@ -498,7 +499,7 @@
     color: #000000 !important;
 }
 
-.screenplay-page-light .screenplay-scene-number {
+.screenplay-page-light .screenplay-element.scene-heading[data-scene-number-label]::before {
     color: #4b5563 !important;
 }
 

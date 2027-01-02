@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { Editor } from "@tiptap/core";
+import { EditorState, TextSelection } from "@tiptap/pm/state";
 import StarterKit from "@tiptap/starter-kit";
 import TextAlign from "@tiptap/extension-text-align";
 import { Action, SceneHeading, Character, Dialogue, Parenthetical, Transition, Shot } from "../nodes";
@@ -7,7 +8,8 @@ import { ScreenplayKeymap } from "./ScreenplayKeymap";
 import { AutoParentheses, backspaceInPair, clearUntouchedPair, isUntouchedPair, parenthesisInput, stepPastClosing } from "./autoParentheses";
 import { blankLineTypeFor, isBlankBlock } from "./blankLine";
 import { applyCaseToSelection } from "./caseTransform";
-import { isNumberableSceneHeading } from "./SceneNumbers";
+import { isNumberableSceneHeading, SceneNumbers, sceneNumbersPluginKey } from "./SceneNumbers";
+import { ActiveBlock, activeBlockPluginKey } from "./activeBlock";
 import { buildScriptIndex, collectScriptBlocks, isNonLatinComposition, smartTypeKeyAction, smartTypeMove, suggestSmartType } from "./smartType";
 
 function makeEditor(content: Record<string, any>) {
@@ -34,6 +36,8 @@ function makeEditor(content: Record<string, any>) {
                 types: ["sceneHeading", "action", "character", "parenthetical", "dialogue", "shot", "transition"]
             }),
             AutoParentheses,
+            SceneNumbers,
+            ActiveBlock,
             ScreenplayKeymap
         ],
         content
@@ -181,6 +185,36 @@ describe("OpenDraft core ports", () => {
         expect(suggestSmartType("character", "EX", 2, index)?.items).toEqual(["ALEX"]);
         expect(smartTypeMove(0, false, true, "down", 3)).toBe(0);
         expect(smartTypeMove(0, false, true, "up", 3)).toBe(2);
+        editor.destroy();
+    });
+
+    it("clears active block decoration during range selection and uses node attr for scene numbers", () => {
+        const editor = makeEditor({
+            type: "doc",
+            content: [
+                { type: "dialogue", content: [{ type: "text", text: "As a warning." }] },
+                { type: "transition", content: [{ type: "text", text: "CUT TO:" }] },
+                { type: "sceneHeading", content: [{ type: "text", text: "INT. BASEMENT - CONTINUOUS" }] },
+                { type: "action", content: [{ type: "text", text: "Bob stops." }] }
+            ]
+        });
+
+        // headless Editor in node skips mounting plugins onto editor.state, so build state with extensionManager.plugins
+        let state = EditorState.create({
+            doc: editor.state.doc,
+            selection: TextSelection.create(editor.state.doc, 2),
+            plugins: editor.extensionManager.plugins
+        });
+        const activeWhenEmpty = activeBlockPluginKey.getState(state)?.find();
+        expect(activeWhenEmpty?.length).toBe(1);
+
+        state = state.apply(state.tr.setSelection(TextSelection.create(state.doc, 2, state.doc.content.size - 2)));
+        const activeWhenSelecting = activeBlockPluginKey.getState(state)?.find();
+        expect(activeWhenSelecting?.length).toBe(0);
+
+        const sceneDecos = sceneNumbersPluginKey.getState(state)?.find() ?? [];
+        expect(sceneDecos.length).toBe(1);
+        expect((sceneDecos[0] as any)?.type?.attrs?.["data-scene-number-label"]).toBe("1");
         editor.destroy();
     });
 });

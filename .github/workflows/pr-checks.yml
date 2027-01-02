@@ -1,0 +1,74 @@
+name: PR Bot
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, edited]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  label:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/labeler@v5
+        with:
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+          configuration-path: .github/labeler.yml
+
+  review-summary:
+    if: github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Post or update review checklist comment
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          node -e '
+            const { execFileSync } = require("node:child_process");
+            const repo = process.env.REPO;
+            const num = process.env.PR_NUMBER;
+            const body = process.env.PR_BODY || "";
+            const marker = "<!-- wayditor-pr-bot -->";
+
+            const filesRaw = execFileSync("gh", ["api", "--paginate", `repos/${repo}/pulls/${num}/files`, "--jq", ".[].filename"], { encoding: "utf8" });
+            const files = filesRaw.split(/\r?\n/).filter(Boolean);
+            const hasSection = (s) => new RegExp(`^##\\s+${s}\\b`, "im").test(body);
+            const areas = [];
+            if (files.some((f) => f.startsWith("src/editor/"))) areas.push("editor");
+            if (files.some((f) => f.startsWith("src/app/") || f.startsWith("src/components/"))) areas.push("ui");
+            if (files.some((f) => f.startsWith("server/"))) areas.push("server");
+            if (files.some((f) => f.startsWith("src-tauri/"))) areas.push("desktop/android");
+            if (files.some((f) => f.startsWith(".github/"))) areas.push("ci");
+
+            const missing = [];
+            if (!hasSection("Summary")) missing.push("Summary");
+            if (!hasSection("Testing")) missing.push("Testing");
+
+            const lines = [
+              marker,
+              "### PR check summary",
+              `- Files changed: ${files.length}`,
+              `- Areas: ${areas.length ? areas.join(", ") : "other"}`,
+              missing.length ? `- Missing template sections: ${missing.join(", ")}` : "- Template sections: ok"
+            ];
+            if (areas.includes("desktop/android")) {
+              lines.push("- Reminder: verify Tauri build or Android CI if native config/permissions changed.");
+            }
+            if (areas.includes("server")) {
+              lines.push("- Reminder: verify `server/*.mjs` syntax checks and sync compatibility.");
+            }
+
+            const existingRaw = execFileSync("gh", ["api", `repos/${repo}/issues/${num}/comments`, "--jq", `.[] | select(.body | contains("${marker}")) | .id`], { encoding: "utf8" }).trim();
+            const commentBody = lines.join("\n");
+            if (existingRaw) {
+              const id = existingRaw.split(/\r?\n/)[0];
+              execFileSync("gh", ["api", "-X", "PATCH", `repos/${repo}/issues/comments/${id}`, "-f", `body=${commentBody}`]);
+            } else {
+              execFileSync("gh", ["api", "-X", "POST", `repos/${repo}/issues/${num}/comments`, "-f", `body=${commentBody}`]);
+            }
+          '

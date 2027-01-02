@@ -1,4 +1,5 @@
 import type { ScriptDocument, Shelf } from "@/types/script";
+import { deleteScriptViewState } from "./viewState";
 
 export const SCRIPT_DOC_PREFIX = "wayditor_script_doc_";
 export const LEGACY_SCRIPT_DOC_PREFIX = "stairway_script_doc_";
@@ -141,6 +142,7 @@ export function deleteScript(id: string): void {
         try {
             localStorage.removeItem(`${SCRIPT_DOC_PREFIX}${id}`);
             localStorage.removeItem(`${LEGACY_SCRIPT_DOC_PREFIX}${id}`);
+            deleteScriptViewState(id);
         } catch {}
     }
 }

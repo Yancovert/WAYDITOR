@@ -1,0 +1,27 @@
+name: Stale Bot
+
+on:
+  schedule:
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  issues: write
+  pull-requests: write
+
+jobs:
+  stale:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/stale@v9
+        with:
+          days-before-stale: 60
+          days-before-close: 14
+          stale-issue-label: "stale"
+          stale-pr-label: "stale"
+          exempt-issue-labels: "pinned,security,keep-open"
+          exempt-pr-labels: "pinned,security,dependencies,keep-open"
+          stale-issue-message: "Marking this issue stale after 60 days without activity. Comment to keep it open."
+          stale-pr-message: "Marking this PR stale after 60 days without activity. Comment or push a commit to keep it open."
+          close-issue-message: "Closing after 14 days without follow-up."
+          close-pr-message: "Closing after 14 days without follow-up."
